@@ -46,6 +46,8 @@ public class OverlayMonitorService extends Service {
     private TextView ftpToggle;
     private TextView close;
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private final java.util.concurrent.ExecutorService sampler = java.util.concurrent.Executors.newSingleThreadExecutor();
+    private volatile boolean destroyed;
     private MetricReader reader;
     private RedMagicBridgeReader redMagic;
     private NetworkDisplayReader netDisplay;
@@ -59,8 +61,21 @@ public class OverlayMonitorService extends Service {
 
     private final Runnable tick = new Runnable() {
         @Override public void run() {
-            updateMetrics();
-            handler.postDelayed(this, 1000);
+            if (destroyed) return;
+            sampler.execute(() -> {
+                try {
+                    MetricReader.Snapshot s = reader.read();
+                    RedMagicBridgeReader.State r = redMagic.read();
+                    NetworkDisplayReader.State n = netDisplay.read();
+                    handler.post(() -> {
+                        if (destroyed) return;
+                        updateMetrics(s, r, n);
+                        handler.postDelayed(tick, 1000);
+                    });
+                } catch (Exception e) {
+                    handler.post(() -> { if (!destroyed) handler.postDelayed(tick, 1000); });
+                }
+            });
         }
     };
 
@@ -158,11 +173,8 @@ public class OverlayMonitorService extends Service {
         updateFtpUi();
     }
 
-    private void updateMetrics() {
+    private void updateMetrics(MetricReader.Snapshot s, RedMagicBridgeReader.State r, NetworkDisplayReader.State n) {
         if (text == null) return;
-        MetricReader.Snapshot s = reader.read();
-        RedMagicBridgeReader.State r = redMagic.read();
-        NetworkDisplayReader.State n = netDisplay.read();
         String mode = prefs.getString(KEY_MODE, MODE_FULL);
         boolean hasLiveRedMagic = r.fileExists && !r.stale && r.fanRpm >= 0;
 
@@ -320,6 +332,8 @@ public class OverlayMonitorService extends Service {
     }
 
     @Override public void onDestroy() {
+        destroyed = true;
+        sampler.shutdownNow();
         handler.removeCallbacksAndMessages(null);
         if (windowManager != null && overlay != null) {
             try { windowManager.removeView(overlay); } catch (Throwable ignored) { }

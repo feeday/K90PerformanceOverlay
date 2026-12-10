@@ -22,12 +22,14 @@ import java.util.regex.Pattern;
 
 public class MetricReader {
     private final Context context;
+    private final CpuDiagnostics cpuDiagnostics = new CpuDiagnostics();
 
     private long lastCpuTotal = -1;
     private long lastCpuIdle = -1;
     private long lastCpuIdleStateUs = -1;
     private long lastCpuIdleWallUs = -1;
     private int lastCpuIdleCoreCount = -1;
+    private String lastCpuIdleCoreIds = "";
 
     private long lastGpuBusy = -1;
     private long lastGpuTotal = -1;
@@ -67,6 +69,12 @@ public class MetricReader {
         return readCpuUsageFromTop();
     }
 
+    // Pressure sampler never waits on a subprocess on its safety loop.
+    float readCpuUsageForTest() {
+        float v = readCpuUsageFromProcStat();
+        return Float.isFinite(v) ? v : readCpuUsageFromCpuIdle();
+    }
+
     private float readCpuUsageFromProcStat() {
         String line = readFirstLine("/proc/stat");
         if (line == null || !line.startsWith("cpu ")) return Float.NaN;
@@ -81,7 +89,7 @@ public class MetricReader {
             if (lastCpuTotal >= 0 && total > lastCpuTotal) {
                 long dt = total - lastCpuTotal;
                 long di = idleAll - lastCpuIdle;
-                if (dt > 0) result = clamp(100f * (dt - di) / (float) dt);
+                if (dt > 0 && di >= 0 && di <= dt) result = 100f * (dt - di) / (float) dt;
             }
             lastCpuTotal = total;
             lastCpuIdle = idleAll;
@@ -99,13 +107,14 @@ public class MetricReader {
 
             long idleUs = 0;
             int sampledCores = 0;
+            java.util.TreeSet<String> sampledIds = new java.util.TreeSet<>();
             for (File cpu : cpus) {
                 long online = readLong(cpu.getAbsolutePath() + "/online");
                 if (online == 0) continue;
 
                 File cpuidle = new File(cpu, "cpuidle");
                 File[] states = cpuidle.listFiles((dir, name) -> name.startsWith("state"));
-                if (states == null || states.length == 0) continue;
+                if (states == null || states.length == 0) return Float.NaN;
 
                 long coreIdleUs = 0;
                 boolean got = false;
@@ -114,12 +123,13 @@ public class MetricReader {
                     if (t >= 0) {
                         coreIdleUs += t;
                         got = true;
-                    }
+                    } else { return Float.NaN; }
                 }
                 if (got) {
                     idleUs += coreIdleUs;
                     sampledCores++;
-                }
+                    sampledIds.add(cpu.getName());
+                } else { return Float.NaN; }
             }
 
             if (sampledCores == 0) return Float.NaN;
@@ -127,11 +137,11 @@ public class MetricReader {
             float result = Float.NaN;
 
             if (lastCpuIdleStateUs >= 0 && lastCpuIdleWallUs >= 0 &&
-                    lastCpuIdleCoreCount == sampledCores && wallUs > lastCpuIdleWallUs) {
+                    lastCpuIdleCoreCount == sampledCores && lastCpuIdleCoreIds.equals(sampledIds.toString()) && wallUs > lastCpuIdleWallUs) {
                 long idleDelta = idleUs - lastCpuIdleStateUs;
                 long wallDelta = wallUs - lastCpuIdleWallUs;
                 long capacity = wallDelta * sampledCores;
-                if (idleDelta >= 0 && capacity > 0) {
+                if (idleDelta >= 0 && capacity > 0 && idleDelta <= capacity) {
                     result = clamp(100f * (1f - idleDelta / (float) capacity));
                 }
             }
@@ -139,6 +149,7 @@ public class MetricReader {
             lastCpuIdleStateUs = idleUs;
             lastCpuIdleWallUs = wallUs;
             lastCpuIdleCoreCount = sampledCores;
+            lastCpuIdleCoreIds = sampledIds.toString();
             return result;
         } catch (Throwable ignored) {
             return Float.NaN;
@@ -172,7 +183,7 @@ public class MetricReader {
                             float total = Float.parseFloat(totalMatcher.group(1));
                             if (total > 0f) return clamp(100f * (total - idle) / total);
                         }
-                        return clamp(100f - idle);
+                        if (idle >= 0f && idle <= 100f) return 100f - idle;
                     }
                 }
             } catch (Throwable ignored) {
@@ -186,16 +197,8 @@ public class MetricReader {
     }
 
     private float readCpuMaxCurrentFreqMHz() {
-        File root = new File("/sys/devices/system/cpu");
-        File[] dirs = root.listFiles((dir, name) -> name.matches("cpu\\d+"));
-        if (dirs == null) return Float.NaN;
-        long maxKhz = -1;
-        for (File cpu : dirs) {
-            long v = readLong(cpu.getAbsolutePath() + "/cpufreq/scaling_cur_freq");
-            if (v <= 0) v = readLong(cpu.getAbsolutePath() + "/cpufreq/cpuinfo_cur_freq");
-            if (v > maxKhz) maxKhz = v;
-        }
-        return maxKhz > 0 ? maxKhz / 1000f : Float.NaN;
+        long peak = cpuDiagnostics.sample(false, null).peak();
+        return peak > 0 ? peak / 1000f : Float.NaN;
     }
 
     private float readGpuUsage() {
@@ -242,7 +245,6 @@ public class MetricReader {
                 "/sys/class/kgsl/kgsl-3d0/devfreq/cur_freq",
                 "/sys/class/kgsl/kgsl-3d0/clock_mhz",
                 "/sys/class/kgsl/kgsl-3d0/gpuclk",
-                "/sys/class/kgsl/kgsl-3d0/devfreq/target_freq",
                 "/sys/class/devfreq/3d00000.qcom,kgsl-3d0/cur_freq"
         };
         for (String path : paths) {
@@ -257,7 +259,7 @@ public class MetricReader {
             for (File e : entries) {
                 if (!isGpuDevfreq(e)) continue;
                 String base = e.getAbsolutePath();
-                String[] names = {"cur_freq", "gpuclk", "clock_mhz", "target_freq"};
+                String[] names = {"cur_freq", "gpuclk", "clock_mhz"};
                 for (String name : names) {
                     String path = base + "/" + name;
                     float mhz = normalizeFrequencyMHz(readLong(path), path);
@@ -351,6 +353,7 @@ public class MetricReader {
             String type = readFirstLine(zone.getAbsolutePath() + "/type");
             if (type == null) continue;
             String t = type.toLowerCase(Locale.US);
+            if (t.contains("cooling") || t.contains("limit")) continue;
             boolean hit = false;
             for (String k : keywords) {
                 if (t.contains(k)) { hit = true; break; }
@@ -358,7 +361,7 @@ public class MetricReader {
             if (!hit) continue;
             long raw = readLong(zone.getAbsolutePath() + "/temp");
             float c = normalizeTemp(raw);
-            if (!Float.isNaN(c) && c > -20 && c < 150) matches.add(new TempCandidate(type, c));
+            if (Float.isFinite(c) && c >= -40 && c <= 150) matches.add(new TempCandidate(type, c));
         }
         if (matches.isEmpty()) return Float.NaN;
         TempCandidate hottest = Collections.max(matches, Comparator.comparingDouble(a -> a.temp));
@@ -379,7 +382,7 @@ public class MetricReader {
         }
     }
 
-    private float readBatteryTemp() {
+    float readBatteryTemp() {
         try {
             Intent i = context.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
             if (i == null) return Float.NaN;
@@ -391,12 +394,7 @@ public class MetricReader {
     }
 
     private static float normalizeTemp(long raw) {
-        if (raw == Long.MIN_VALUE) return Float.NaN;
-        long a = Math.abs(raw);
-        if (a > 10000) return raw / 1000f;
-        if (a > 1000) return raw / 100f;
-        if (a > 150) return raw / 10f;
-        return raw;
+        return CpuDiagnostics.celsius(Long.toString(raw));
     }
 
     private static String readFirstLine(String path) {

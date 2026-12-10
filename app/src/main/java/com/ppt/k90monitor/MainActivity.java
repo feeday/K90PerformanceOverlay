@@ -113,7 +113,7 @@ public class MainActivity extends Activity {
         root.addView(stress, buttonLp());
 
         TextView stressNote = new TextView(this);
-        stressNote.setText("支持 3 / 5 / 15 / 30 / 60 分钟 CPU 满载。测试结束显示平均、最高、最低频率，以及 CPU 平均占用和最高温度。");
+        stressNote.setText("支持 30 秒至 1 小时、单/双/全线程压测；逐核心频率、系统限频、温度传感器、可选只读 Root、吞吐及 CSV 导出。");
         stressNote.setTextSize(13);
         stressNote.setTextColor(Color.GRAY);
         stressNote.setPadding(0, dp(8), 0, dp(10));
