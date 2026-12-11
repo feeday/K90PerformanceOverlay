@@ -181,15 +181,20 @@ public class OverlayMonitorService extends Service {
         if (MODE_TEMP.equals(mode)) {
             if (footer != null) footer.setVisibility(View.GONE);
             if (ftpInfo != null) ftpInfo.setVisibility(View.GONE);
-            java.util.ArrayList<String> items = new java.util.ArrayList<>(5);
+            java.util.ArrayList<String> first = new java.util.ArrayList<>(3);
+            java.util.ArrayList<String> second = new java.util.ArrayList<>(4);
             if (Float.isFinite(s.cpuFreqMHz) && s.cpuFreqMHz > 0f) {
-                items.add(String.format(Locale.US, "F:%.2fG", s.cpuFreqMHz / 1000f));
+                first.add(String.format(Locale.US, "F:%.2fG", s.cpuFreqMHz / 1000f));
             }
-            appendCompactTemp(items, "C", s.cpuTempC);
-            appendCompactTemp(items, "G", s.gpuTempC);
-            appendCompactTemp(items, "B", s.batteryTempC);
-            if (hasLiveRedMagic) appendCompactTemp(items, "R", r.clampTempC);
-            showCompact(items);
+            appendCompactTemp(first, "C", s.cpuTempC);
+            appendCompactTemp(first, "G", s.gpuTempC);
+            appendCompactTemp(second, "B", s.batteryTempC);
+            if (hasLiveRedMagic) appendCompactTemp(second, "R", r.clampTempC);
+            if (Double.isFinite(n.downBytesPerSec) && n.downBytesPerSec >= 0)
+                second.add("↓" + compactSpeed(n.downBytesPerSec));
+            if (Double.isFinite(n.upBytesPerSec) && n.upBytesPerSec >= 0)
+                second.add("↑" + compactSpeed(n.upBytesPerSec));
+            showCompact(first, second);
             return;
         }
 
@@ -307,35 +312,19 @@ public class OverlayMonitorService extends Service {
         return getResources().getDisplayMetrics().widthPixels;
     }
 
-    /** Pack available tokens, with no reserved space for missing sensors. */
-    private void showCompact(java.util.List<String> items) {
+    /** Fixed semantic rows. Only populated fields take up space. */
+    private void showCompact(java.util.List<String> first, java.util.List<String> second) {
         overlay.setPadding(dp(5), dp(3), dp(5), dp(3));
         text.setTextSize(11);
         text.setMaxLines(2);
         int screen = screenWidthPx();
-        boolean tablet = getResources().getConfiguration().smallestScreenWidthDp >= 600;
-        int budget = Math.max(1, Math.min(dp(tablet ? 230 : 150), screen - dp(16)));
-        String one = items.isEmpty() ? "—" : String.join(" ", items);
-        String content = one;
-        float widest = text.getPaint().measureText(one);
-        if (widest > budget && items.size() > 1) {
-            float best = Float.MAX_VALUE;
-            int bestSplit = 1;
-            for (int i = 1; i < items.size(); i++) {
-                String first = String.join(" ", items.subList(0, i));
-                String second = String.join(" ", items.subList(i, items.size()));
-                float width = Math.max(text.getPaint().measureText(first), text.getPaint().measureText(second));
-                if (width < best) { best = width; bestSplit = i; }
-                if (i == 2 && items.get(0).startsWith("F:") && items.get(1).startsWith("C:") && width <= budget) {
-                    best = width; bestSplit = i; break;
-                }
-            }
-            content = String.join(" ", items.subList(0, bestSplit)) + "\n"
-                    + String.join(" ", items.subList(bestSplit, items.size()));
-            widest = best;
-        }
+        int budget = Math.max(1, Math.min(dp(180), screen - dp(16)));
+        String line1 = String.join(" ", first), line2 = String.join(" ", second);
+        String content = line1.isEmpty() ? line2 : line2.isEmpty() ? line1 : line1 + "\n" + line2;
+        if (content.isEmpty()) content = "—";
+        float widest = Math.max(text.getPaint().measureText(line1), text.getPaint().measureText(line2));
         if (widest > budget) {
-            text.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, text.getTextSize() * budget / widest);
+            text.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, text.getTextSize() * budget / (widest + 1));
         }
         text.setMaxWidth(budget + 2);
         text.setText(content);
@@ -347,6 +336,15 @@ public class OverlayMonitorService extends Service {
             lp.x = x;
             try { windowManager.updateViewLayout(overlay, lp); } catch (RuntimeException ignored) { }
         }
+    }
+
+    // Short B/s, KiB/s, MiB/s and GiB/s labels for the compact window.
+    private String compactSpeed(double bps) {
+        String[] units = {"B", "K", "M", "G"};
+        int unit = 0;
+        while (bps >= 1024 && unit < units.length - 1) { bps /= 1024; unit++; }
+        if (unit > 0 && bps < 10) return String.format(Locale.US, "%.1f%s", bps, units[unit]);
+        return String.format(Locale.US, "%.0f%s", bps, units[unit]);
     }
 
     private String pct(float v) { return Float.isNaN(v) ? "N/A" : String.format(Locale.US, "%5.1f%%", v); }

@@ -64,14 +64,18 @@ public class MainActivity extends Activity {
         scroll.addView(root, new ScrollView.LayoutParams(-1, -2));
 
         TextView title = new TextView(this);
-        title.setText("K90 性能悬浮监控 5.7");
+        String installedVersion = "";
+        try {
+            installedVersion = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (android.content.pm.PackageManager.NameNotFoundException ignored) { }
+        title.setText("K90 性能悬浮监控" + (installedVersion == null || installedVersion.isEmpty() ? "" : " " + installedVersion));
         title.setTextSize(24);
         title.setTextColor(Color.rgb(20, 20, 20));
         title.setPadding(0, dp(8), 0, dp(8));
         root.addView(title, new LinearLayout.LayoutParams(-1, -2));
 
         TextView desc = new TextView(this);
-        desc.setText("温度模式：CPU频率 F / CPU温度 C / GPU G / 电池 B / 背夹 R；按屏幕宽度自动排成一至两行，无数据项自动隐藏、不留空位。\n\n全部模式：显示 CPU、GPU 温度、电池温度、RAM、实时网速和红魔扩展数据，并可直接在悬浮窗开关 FTP。\n\n内置 CPU 压力测试，可选 30 秒至 60 分钟，结束后显示逐核心频率、吞吐、平均占用和最高温度。");
+        desc.setText("温度模式：第一行 F频率 / C CPU温度 / G GPU温度；第二行 B电池 / R背夹 / ↓下载 / ↑上传。无数据自动隐藏。\n\n全部模式：完整性能、温度、RAM、网速及 FTP 开关。\n\nCPU 压力测试：30秒至60分钟，关键结果优先显示，详细诊断可展开。");
         desc.setTextSize(15);
         desc.setTextColor(Color.DKGRAY);
         desc.setLineSpacing(0, 1.2f);
@@ -171,7 +175,7 @@ public class MainActivity extends Activity {
         root.addView(copyFtp, buttonLp());
 
         TextView note = new TextView(this);
-        note.setText("全部模式悬浮窗底部可直接点 FTP:开/关；温度模式保持最多两行极简显示，背夹 R 无数据自动隐藏。长按悬浮窗可关闭监控。");
+        note.setText("全部模式悬浮窗底部可直接点 FTP:开/关；温度模式最多两行，第二行网速单位 B/K/M/G 为每秒字节数（1024 进位），无数据自动隐藏。长按悬浮窗可关闭监控。");
         note.setTextSize(13);
         note.setTextColor(Color.GRAY);
         note.setPadding(0, dp(16), 0, dp(16));

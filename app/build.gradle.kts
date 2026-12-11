@@ -10,8 +10,8 @@ android {
         applicationId = "com.ppt.k90monitor"
         minSdk = 26
         targetSdk = 36
-        versionCode = 17
-        versionName = "6.4"
+        versionCode = 18
+        versionName = "6.5"
     }
 
     buildTypes {

@@ -16,7 +16,7 @@ public class StressTestActivity extends Activity {
     private static final float CPU_LIMIT=105f, BAT_LIMIT=45f;
     private static final int EXPORT=181;
     private final Handler ui=new Handler(Looper.getMainLooper());
-    private TextView status,result,details,chart,sensors;
+    private TextView status,result,details,chart,sensors,statistics;
     private Spinner duration,mode;
     private CheckBox root;
     private Button start,stop,probe,export;
@@ -43,11 +43,19 @@ public class StressTestActivity extends Activity {
         start=button(box,"开始压力测试");start.setOnClickListener(v->begin());
         stop=button(box,"停止测试");stop.setEnabled(false);stop.setOnClickListener(v->{Session s=session;if(s!=null)end(s,"手动停止");});
         status=addText(box,"状态：未运行",15);
-        chart=addText(box,"最近 60 秒趋势：暂无",14);
         result=addText(box,"测试结束后显示结果。",15);
+        result.setTextColor(Color.rgb(25,40,58));
+        result.setBackgroundColor(Color.rgb(232,241,252));
+        result.setPadding(dp(12),dp(12),dp(12),dp(12));
         result.setTextIsSelectable(true);
         export=button(box,"导出 CSV（最近一次测试）");export.setEnabled(false);
         export.setOnClickListener(v->{Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);i.setType("text/csv");i.addCategory(Intent.CATEGORY_OPENABLE);i.putExtra(Intent.EXTRA_TITLE,"cpu-test-"+System.currentTimeMillis()+".csv");startActivityForResult(i,EXPORT);});
+        Button statsToggle=button(box,"展开详细采样统计");
+        statistics=addText(box,"暂无测试数据",13);statistics.setTextIsSelectable(true);statistics.setVisibility(View.GONE);
+        statsToggle.setOnClickListener(v->{boolean open=statistics.getVisibility()!=View.VISIBLE;statistics.setVisibility(open?View.VISIBLE:View.GONE);statsToggle.setText(open?"收起详细采样统计":"展开详细采样统计");});
+        Button trendToggle=button(box,"展开频率与温度趋势");
+        chart=addText(box,"最近 60 秒趋势：暂无",14);chart.setVisibility(View.GONE);
+        trendToggle.setOnClickListener(v->{boolean open=chart.getVisibility()!=View.VISIBLE;chart.setVisibility(open?View.VISIBLE:View.GONE);trendToggle.setText(open?"收起频率与温度趋势":"展开频率与温度趋势");});
         Button dt=button(box,"展开 CPU 核心与频率上限");
         details=addText(box,"点击上方诊断或开始测试。",13);details.setTextIsSelectable(true);details.setVisibility(View.GONE);
         dt.setOnClickListener(v->{boolean open=details.getVisibility()!=View.VISIBLE;details.setVisibility(open?View.VISIBLE:View.GONE);dt.setText(open?"收起 CPU 核心与频率上限":"展开 CPU 核心与频率上限");});
@@ -94,7 +102,7 @@ public class StressTestActivity extends Activity {
         int avail=Math.max(1,Runtime.getRuntime().availableProcessors());
         int n=mode.getSelectedItemPosition()==1?1:mode.getSelectedItemPosition()==2?Math.min(2,avail):avail;
         Session s=new Session(n,seconds[duration.getSelectedItemPosition()],root.isChecked());
-        session=s;controls(true);result.setText("测试进行中");chart.setText("趋势：采样中");
+        session=s;controls(true);result.setText("测试进行中");statistics.setText("本次统计将在测试结束后生成");chart.setText("趋势：采样中");
         status.setText("检查温度保护与可用核心…");
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         // Independent loops: root subprocess cannot block the temperature/fast sampler.
@@ -203,16 +211,16 @@ public class StressTestActivity extends Activity {
         // Stop immediately; collect final counters once workers have left their bounded loop.
         Thread finisher=new Thread(()->{
             try{s.workers.awaitTermination(300,TimeUnit.MILLISECONDS);}catch(InterruptedException e){Thread.currentThread().interrupt();}
-            String summary,detail,trend,csv;
+            String summary,detail,trend,csv,stats;
             synchronized(s){
-                summary=s.summary(reason,elapsed);csv=s.csv.toString();trend=s.trend();
+                summary=s.summary(reason,elapsed);stats=s.detailedStats(elapsed);csv=s.csv.toString();trend=s.trend();
                 detail=s.lastReading==null?"未获得诊断样本":describe(s.lastReading,s.rootData,s.lastBat,s.lastThermal);
             }
             ui.post(()->{
                 if(destroyed||session!=s)return;
                 session=null;lastCsv=csv;
                 getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                status.setText("已停止："+reason);result.setText(summary);details.setText("结束前最后快照（非实时）\n"+detail);sensors.setText(s.lastReading==null?"暂无":describeSensors(s.lastReading));chart.setText(trend);controls(false);
+                status.setText("已停止："+reason);result.setText(summary);statistics.setText(stats);details.setText("结束前最后快照（非实时）\n"+detail);sensors.setText(s.lastReading==null?"暂无":describeSensors(s.lastReading));chart.setText(trend);controls(false);
             });
         },"cpu-finish");finisher.setDaemon(true);finisher.start();
     }
@@ -322,12 +330,26 @@ public class StressTestActivity extends Activity {
         }
         String summary(String reason,long elapsed){
             long total=totalOps();
-            StringBuilder b=new StringBuilder(reason).append("\n实际负载 ").append(String.format(Locale.US,"%.2f",elapsed/1000.0)).append(" 秒，").append(threads).append(" 线程（未绑定）")
-            .append("\nAPP 快采样（目标 100ms）\n").append(fastStats.line())
+            Stat main=fastStats.samples>0?fastStats:slowStats;
+            return "测试结果 · "+reason
+                +"\n实际时长："+String.format(Locale.US,"%.2f",elapsed/1000.0)+" 秒 / "+seconds+" 秒"
+                +"\n负载线程："+threads+"（未绑定）"
+                +"\n\nCPU 频率（"+(main==fastStats?"APP 快采样":"慢采样") +"）"
+                +"\n平均："+freq(main.complete==0?-1:main.meanSum/main.complete)
+                +"\n最高："+freq(main.peak)
+                +"\n最低："+freq(main.min==Long.MAX_VALUE?-1:main.min)
+                +"\n完整样本："+main.complete+"/"+main.samples
+                +"\n\nCPU 平均占用："+percent(usage.avg())
+                +"\nCPU 最高温度："+temp(cpu.max)
+                +"\n电池最高温度："+temp(bat.max)
+                +"\n\n平均吞吐："+(elapsed>0?rate(total*1000.0/elapsed):"不可读")+" 次/秒"
+                +"\n总迭代："+rate(total);
+        }
+        String detailedStats(long elapsed){
+            StringBuilder b=new StringBuilder("APP 快采样（目标 100ms）\n").append(fastStats.line())
             .append("\n\nAPP/可选 Root 慢采样（目标 1s）\n").append(slowStats.line())
-            .append("\nCPU 平均占用 ").append(percent(usage.avg())).append("\nCPU 最高 ").append(temp(cpu.max)).append(" ").append(hotName)
-            .append("\nBAT 最高 ").append(temp(bat.max)).append("\n总迭代 ").append(rate(total)).append("\n平均吞吐 ").append(elapsed>0?rate(total*1000.0/elapsed):"不可读").append(" 次迭代/秒")
-            .append("\n\n每核心 APP 快采样：平均 / 峰值 / 可读样本");
+            .append("\n\nCPU 热点来源：").append(hotName.isEmpty()?"不可读":hotName)
+            .append("\n每核心 APP 快采样：平均 / 峰值 / 可读样本");
             for(Map.Entry<Integer,CoreStat> e:fastStats.perCore.entrySet()){
                 CoreStat c=e.getValue();b.append("\nCPU").append(e.getKey()).append(" ").append(freq(c.read>0?c.sum/c.read:-1)).append(" / ").append(freq(c.peak)).append(" / ").append(c.read).append("/").append(c.seen);
             }
