@@ -38,9 +38,15 @@ final class CpuDiagnostics {
         long cur=NA, hw=NA, max=NA, min=NA;
         Core(int id){this.id=id;}
     }
+    static boolean nonTemperatureZone(String type) {
+        String t=type.toLowerCase(Locale.ROOT);
+        return t.isEmpty() || t.contains("vbat") || t.contains("ibat") ||
+               t.contains("bcl") || t.equals("socd") || t.contains("cooling") ||
+               t.contains("limit") || t.contains("voltage") || t.contains("current");
+    }
     static final class Zone {
         final String path,type,raw,access; final float temp;
-        Zone(String p,String t,String r,String a){path=p;type=t;raw=r;access=a;temp=celsius(r);}
+        Zone(String p,String t,String r,String a){path=p;type=t;raw=r;access=a;temp=nonTemperatureZone(t)?Float.NaN:celsius(r);}
     }
     static final class Reading {
         final List<Core> cores=new ArrayList<>();
@@ -76,9 +82,17 @@ final class CpuDiagnostics {
     static String value(String path,RootData root){
         String s=read(path);return !s.isEmpty()?s:root==null?"":root.values.getOrDefault(path,"");
     }
-    private static String field(String core,String policy,String f,RootData root) {
-        String s=value(core+"/cpufreq/"+f,root);
-        return s.isEmpty()&&!policy.isEmpty()?value(policy+"/"+f,root):s;
+    private static String field(String core,String policy,String f,RootData root,Map<String,String> cache) {
+        String key=(policy.isEmpty()?core+"/cpufreq":policy)+"/"+f;
+        if(cache.containsKey(key))return cache.get(key);
+        String s=read(key);
+        if(s.isEmpty()&&!policy.isEmpty())s=read(core+"/cpufreq/"+f);
+        if(s.isEmpty()&&root!=null){
+            s=root.values.getOrDefault(key,"");
+            if(s.isEmpty())s=root.values.getOrDefault(core+"/cpufreq/"+f,"");
+        }
+        if(!s.isEmpty())cache.put(key,s);
+        return s;
     }
     private final Map<Integer,String> policies=new TreeMap<>();
     private final Set<Integer> ids=new TreeSet<>();
@@ -102,6 +116,8 @@ final class CpuDiagnostics {
         topology(root);
         Reading r=new Reading(); if(root!=null)r.rootState=root.state;
         Set<Integer> online=parseCpus(value(CPU+"/online",root));
+        Map<String,String> fields=new HashMap<>();
+        Map<String,Core> sharedScaling=new HashMap<>();
         for(int id:ids){
             Core c=new Core(id);String p=CPU+"/cpu"+id,pol=policies.getOrDefault(id,"");
             c.policy=pol.isEmpty()?"":pol.substring(pol.lastIndexOf('/')+1);
@@ -111,7 +127,13 @@ final class CpuDiagnostics {
                 String[] names={"cpuinfo_cur_freq","scaling_cur_freq"};
                 // Prefer hardware-reported value, then driver-requested/current value.
                 for(int pass=0;pass<(root==null?1:2)&&c.cur<=0;pass++)for(String f:names){
-                    String[] paths={p+"/cpufreq/"+f,pol.isEmpty()?"":pol+"/"+f};
+                    if(f.equals("scaling_cur_freq")&&!pol.isEmpty()){
+                        Core prior=sharedScaling.get(pol);
+                        if(prior!=null && prior.access.equals(pass==0?"APP":"ROOT(慢采样)")){
+                            c.cur=prior.cur;c.source=prior.source;c.access=prior.access;break;
+                        }
+                    }
+                    String[] paths=f.equals("scaling_cur_freq")&&!pol.isEmpty()?new String[]{pol+"/"+f,p+"/cpufreq/"+f}:new String[]{p+"/cpufreq/"+f,pol.isEmpty()?"":pol+"/"+f};
                     for(String path:paths){if(path.isEmpty())continue;
                         long v=khz(pass==0?read(path):root.values.getOrDefault(path,""));
                         if(v>0){c.cur=v;c.source=f;c.access=pass==0?"APP":"ROOT(慢采样)";break;}
@@ -119,16 +141,17 @@ final class CpuDiagnostics {
                     if(c.cur>0)break;
                 }
             }
+            if(c.cur>0&&c.source.equals("scaling_cur_freq")&&!pol.isEmpty())sharedScaling.putIfAbsent(pol,c);
             if(detail){
-                c.hw=khz(field(p,pol,"cpuinfo_max_freq",root));
-                c.max=khz(field(p,pol,"scaling_max_freq",root));
-                c.min=khz(field(p,pol,"scaling_min_freq",root));
-                c.governor=field(p,pol,"scaling_governor",root);
+                c.hw=khz(field(p,pol,"cpuinfo_max_freq",root,fields));
+                c.max=khz(field(p,pol,"scaling_max_freq",root,fields));
+                c.min=khz(field(p,pol,"scaling_min_freq",root,fields));
+                c.governor=field(p,pol,"scaling_governor",root,fields);
             }
             r.cores.add(c);
         }
         if(detail){
-            Set<String> zones=new TreeSet<>();collect(zones,TH,ZONE,root);
+            Set<String> zones=new TreeSet<>(Comparator.comparingInt(p->Integer.parseInt(p.substring(p.lastIndexOf("thermal_zone")+12))));collect(zones,TH,ZONE,root);
             for(String p:zones){
                 String t=value(p+"/type",root),raw=read(p+"/temp");
                 String access="APP";

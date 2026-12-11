@@ -13,10 +13,10 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
 
 public class StressTestActivity extends Activity {
-    private static final float CPU_LIMIT=95f, BAT_LIMIT=45f;
+    private static final float CPU_LIMIT=105f, BAT_LIMIT=45f;
     private static final int EXPORT=181;
     private final Handler ui=new Handler(Looper.getMainLooper());
-    private TextView status,result,details,chart;
+    private TextView status,result,details,chart,sensors;
     private Spinner duration,mode;
     private CheckBox root;
     private Button start,stop,probe,export;
@@ -34,21 +34,26 @@ public class StressTestActivity extends Activity {
         addText(box,"CPU 压力测试 · 精确诊断",23);
         addText(box,"独立核心频率 / 驱动频率上限 / 温度源 / 实际计算吞吐量。仅只读检测，不改变系统调度或温控。",14);
         addText(box,"测试时长",16);
-        duration=spinner(box,new String[]{"30 秒","1 分钟","3 分钟","5 分钟","15 分钟","30 分钟","1 小时"});duration.setSelection(0);
+        duration=spinner(box,new String[]{"30 秒","1 分钟","3 分钟","5 分钟","15 分钟","30 分钟","1 小时"});duration.setSelection(2);
         addText(box,"负载模式（线程数，不绑定核心；由系统调度）",16);
         mode=spinner(box,new String[]{"全核 / 可用线程","单线程","双线程"});
         root=new CheckBox(this);root.setText("可选：使用 su 读取受限节点（仅只读，约数秒一次）");box.addView(root);
-        addText(box,"保护：CPU 热点 ≥95°C / 电池 ≥45°C / Android 热状态严重及以上立即停止。部分传感器不可读时会提示；CPU 与电池均不可读则停止。",13);
+        addText(box,"保护：CPU 热点 ≥105°C（恢复旧版）/ 电池 ≥45°C / Android 热状态严重及以上停止。系统温控保持原状；高温停止不代表设备故障。",13);
         probe=button(box,"读取硬件、频率上限及传感器");probe.setOnClickListener(v->diagnose());
         start=button(box,"开始压力测试");start.setOnClickListener(v->begin());
         stop=button(box,"停止测试");stop.setEnabled(false);stop.setOnClickListener(v->{Session s=session;if(s!=null)end(s,"手动停止");});
         status=addText(box,"状态：未运行",15);
         chart=addText(box,"最近 60 秒趋势：暂无",14);
         result=addText(box,"测试结束后显示结果。",15);
-        details=addText(box,"核心与传感器详情：点击上方诊断。",13);
-        details.setTextIsSelectable(true);result.setTextIsSelectable(true);
+        result.setTextIsSelectable(true);
         export=button(box,"导出 CSV（最近一次测试）");export.setEnabled(false);
         export.setOnClickListener(v->{Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);i.setType("text/csv");i.addCategory(Intent.CATEGORY_OPENABLE);i.putExtra(Intent.EXTRA_TITLE,"cpu-test-"+System.currentTimeMillis()+".csv");startActivityForResult(i,EXPORT);});
+        Button dt=button(box,"展开 CPU 核心与频率上限");
+        details=addText(box,"点击上方诊断或开始测试。",13);details.setTextIsSelectable(true);details.setVisibility(View.GONE);
+        dt.setOnClickListener(v->{boolean open=details.getVisibility()!=View.VISIBLE;details.setVisibility(open?View.VISIBLE:View.GONE);dt.setText(open?"收起 CPU 核心与频率上限":"展开 CPU 核心与频率上限");});
+        Button st=button(box,"展开全部传感器原始数据");
+        sensors=addText(box,"暂无采样",13);sensors.setTextIsSelectable(true);sensors.setVisibility(View.GONE);
+        st.setOnClickListener(v->{boolean open=sensors.getVisibility()!=View.VISIBLE;sensors.setVisibility(open?View.VISIBLE:View.GONE);st.setText(open?"收起全部传感器":"展开全部传感器原始数据");});
         setContentView(scroll);
     }
     private int dp(int v){return Math.round(v*getResources().getDisplayMetrics().density);}
@@ -81,7 +86,7 @@ public class StressTestActivity extends Activity {
             CpuDiagnostics.Reading r=new CpuDiagnostics().sample(true,rd);
             MetricReader m=new MetricReader(this);float bat=m.readBatteryTemp();
             String text=describe(r,rd,bat,thermalStatus());
-            ui.post(()->{if(destroyed)return;details.setText(text);status.setText("只读诊断完成");controls(false);});
+            ui.post(()->{if(destroyed)return;details.setText("只读诊断快照（非实时）\n"+text);sensors.setText(describeSensors(r));status.setText("只读诊断完成");controls(false);});
         });
     }
     private void begin(){
@@ -189,7 +194,7 @@ public class StressTestActivity extends Activity {
                 +(hot==null?"\n警告：CPU 传感器不可读；依赖电池和系统热状态。":"");
         String detail=describe(r,rd,bat,thermal),trend;
         synchronized(s){trend=s.trend();}
-        ui.post(()->{if(!destroyed&&session==s&&s.active.get()){status.setText(state);details.setText(detail);chart.setText(trend);}});
+        ui.post(()->{if(!destroyed&&session==s&&s.active.get()){status.setText(state);details.setText("测试中采样\n"+detail);sensors.setText(describeSensors(r));chart.setText(trend);}});
     }
     private void end(Session s,String reason){
         if(!s.active.compareAndSet(true,false))return;
@@ -207,7 +212,7 @@ public class StressTestActivity extends Activity {
                 if(destroyed||session!=s)return;
                 session=null;lastCsv=csv;
                 getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                status.setText("已停止："+reason);result.setText(summary);details.setText(detail);chart.setText(trend);controls(false);
+                status.setText("已停止："+reason);result.setText(summary);details.setText("结束前最后快照（非实时）\n"+detail);sensors.setText(s.lastReading==null?"暂无":describeSensors(s.lastReading));chart.setText(trend);controls(false);
             });
         },"cpu-finish");finisher.setDaemon(true);finisher.start();
     }
@@ -245,10 +250,15 @@ public class StressTestActivity extends Activity {
         }
         CpuDiagnostics.Zone hot=r.hottestCpu();
         b.append("\nCPU 热点来源：").append(hot==null?"不可读":hot.type+" "+hot.path+" "+temp(hot.temp)+" raw="+hot.raw)
-         .append("\n电池：").append(temp(bat)).append(" / Android：").append(thermalLabel(thermal))
-         .append("\n\n全部 thermal_zone（标准 m°C；异常/未知单位不猜测）\n");
-        for(CpuDiagnostics.Zone z:r.zones)b.append(z.path.substring(z.path.lastIndexOf('/')+1)).append(" ").append(z.type).append(" = ").append(temp(z.temp)).append(" [raw=").append(z.raw).append(", ").append(z.access).append("]\n");
+         .append("\n电池：").append(temp(bat)).append(" / Android：").append(thermalLabel(thermal));
         b.append("\nscaling_cur_freq 可能为驱动请求频率，并非硬件时钟实测；policy 共享值不代表独立硬件计数。不可读不等于锁频。");
+        return b.toString();
+    }
+    private String describeSensors(CpuDiagnostics.Reading r){
+        StringBuilder b=new StringBuilder("thermal_zone 原始快照（已知非温度节点不换算；其他温度候选按 m°C）\n");
+        for(CpuDiagnostics.Zone z:r.zones)b.append(z.path.substring(z.path.lastIndexOf('/')+1)).append(" ").append(z.type).append(" = ")
+          .append(CpuDiagnostics.nonTemperatureZone(z.type)?"非温度/原始值":temp(z.temp))
+          .append(" [raw=").append(z.raw).append(", ").append(z.access).append("]\n");
         return b.toString();
     }
     private static String csv(String v){return "\""+v.replace("\"","\"\"").replace("\n"," ").replace("\r"," ")+"\"";}
