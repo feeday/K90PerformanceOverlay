@@ -182,11 +182,10 @@ public class OverlayMonitorService extends Service {
             if (footer != null) footer.setVisibility(View.GONE);
             if (ftpInfo != null) ftpInfo.setVisibility(View.GONE);
             StringBuilder out = new StringBuilder();
-            appendCompactTemp(out, "C", s.cpuTempC);
             if (Float.isFinite(s.cpuFreqMHz) && s.cpuFreqMHz > 0f) {
-                if (out.length() > 0) out.append("  ");
                 out.append("F:").append(String.format(Locale.US, "%.2fG", s.cpuFreqMHz / 1000f));
             }
+            appendCompactTemp(out, "C", s.cpuTempC);
             appendCompactTemp(out, "G", s.gpuTempC);
             appendCompactTemp(out, "B", s.batteryTempC);
             if (hasLiveRedMagic) appendCompactTemp(out, "B", r.clampTempC);
