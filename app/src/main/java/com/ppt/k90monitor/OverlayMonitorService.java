@@ -181,18 +181,22 @@ public class OverlayMonitorService extends Service {
         if (MODE_TEMP.equals(mode)) {
             if (footer != null) footer.setVisibility(View.GONE);
             if (ftpInfo != null) ftpInfo.setVisibility(View.GONE);
-            StringBuilder out = new StringBuilder();
+            java.util.ArrayList<String> items = new java.util.ArrayList<>(5);
             if (Float.isFinite(s.cpuFreqMHz) && s.cpuFreqMHz > 0f) {
-                out.append("F:").append(String.format(Locale.US, "%.2fG", s.cpuFreqMHz / 1000f));
+                items.add(String.format(Locale.US, "F:%.2fG", s.cpuFreqMHz / 1000f));
             }
-            appendCompactTemp(out, "C", s.cpuTempC);
-            appendCompactTemp(out, "G", s.gpuTempC);
-            appendCompactTemp(out, "B", s.batteryTempC);
-            if (hasLiveRedMagic) appendCompactTemp(out, "B", r.clampTempC);
-            text.setText(out.toString());
+            appendCompactTemp(items, "C", s.cpuTempC);
+            appendCompactTemp(items, "G", s.gpuTempC);
+            appendCompactTemp(items, "B", s.batteryTempC);
+            if (hasLiveRedMagic) appendCompactTemp(items, "R", r.clampTempC);
+            showCompact(items);
             return;
         }
 
+        overlay.setPadding(dp(10), dp(7), dp(10), dp(7));
+        text.setTextSize(12);
+        text.setMaxLines(Integer.MAX_VALUE);
+        text.setMaxWidth(Integer.MAX_VALUE);
         if (footer != null) footer.setVisibility(View.VISIBLE);
         updateFtpUi();
 
@@ -291,10 +295,58 @@ public class OverlayMonitorService extends Service {
         ftpUpBps = 0d;
     }
 
-    private void appendCompactTemp(StringBuilder out, String label, float c) {
-        if (Float.isNaN(c)) return;
-        if (out.length() > 0) out.append("  ");
-        out.append(label).append(':').append(Math.round(c));
+    private void appendCompactTemp(java.util.List<String> items, String label, float c) {
+        if (Float.isFinite(c)) items.add(label + ":" + Math.round(c));
+    }
+
+    private int screenWidthPx() {
+        if (Build.VERSION.SDK_INT >= 30 && windowManager != null) {
+            try { return windowManager.getCurrentWindowMetrics().getBounds().width(); }
+            catch (RuntimeException ignored) { }
+        }
+        return getResources().getDisplayMetrics().widthPixels;
+    }
+
+    /** Pack available tokens, with no reserved space for missing sensors. */
+    private void showCompact(java.util.List<String> items) {
+        overlay.setPadding(dp(5), dp(3), dp(5), dp(3));
+        text.setTextSize(11);
+        text.setMaxLines(2);
+        int screen = screenWidthPx();
+        boolean tablet = getResources().getConfiguration().smallestScreenWidthDp >= 600;
+        int budget = Math.max(1, Math.min(dp(tablet ? 230 : 150), screen - dp(16)));
+        String one = items.isEmpty() ? "—" : String.join(" ", items);
+        String content = one;
+        float widest = text.getPaint().measureText(one);
+        if (widest > budget && items.size() > 1) {
+            float best = Float.MAX_VALUE;
+            int bestSplit = 1;
+            for (int i = 1; i < items.size(); i++) {
+                String first = String.join(" ", items.subList(0, i));
+                String second = String.join(" ", items.subList(i, items.size()));
+                float width = Math.max(text.getPaint().measureText(first), text.getPaint().measureText(second));
+                if (width < best) { best = width; bestSplit = i; }
+                if (i == 2 && items.get(0).startsWith("F:") && items.get(1).startsWith("C:") && width <= budget) {
+                    best = width; bestSplit = i; break;
+                }
+            }
+            content = String.join(" ", items.subList(0, bestSplit)) + "\n"
+                    + String.join(" ", items.subList(bestSplit, items.size()));
+            widest = best;
+        }
+        if (widest > budget) {
+            text.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, text.getTextSize() * budget / widest);
+        }
+        text.setMaxWidth(budget + 2);
+        text.setText(content);
+        float contentWidth = 0;
+        for (String line : content.split("\n")) contentWidth = Math.max(contentWidth, text.getPaint().measureText(line));
+        int maxX = Math.max(0, screen - (int)Math.ceil(contentWidth) - dp(12));
+        int x = Math.max(0, Math.min(lp.x, maxX));
+        if (x != lp.x) {
+            lp.x = x;
+            try { windowManager.updateViewLayout(overlay, lp); } catch (RuntimeException ignored) { }
+        }
     }
 
     private String pct(float v) { return Float.isNaN(v) ? "N/A" : String.format(Locale.US, "%5.1f%%", v); }
@@ -359,6 +411,9 @@ public class OverlayMonitorService extends Service {
                     float dx = e.getRawX() - downRawX, dy = e.getRawY() - downRawY;
                     if (Math.abs(dx) > dp(3) || Math.abs(dy) > dp(3)) moved = true;
                     lp.x = downX + Math.round(dx); lp.y = downY + Math.round(dy);
+                     if (MODE_TEMP.equals(prefs.getString(KEY_MODE, MODE_FULL))) {
+                         lp.x = Math.max(0, Math.min(lp.x, Math.max(0, screenWidthPx() - overlay.getWidth())));
+                     }
                     try { windowManager.updateViewLayout(overlay, lp); } catch (Throwable ignored) { }
                     return true;
                 case MotionEvent.ACTION_UP:
