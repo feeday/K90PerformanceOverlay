@@ -114,7 +114,7 @@ public class MainActivity extends Activity {
             root.addView(dock, new LinearLayout.LayoutParams(-1, -2));
 
             TextView dockNote = new TextView(this);
-            dockNote.setText("竖屏分列在镜头左右，横屏分列在镜头上下。拖离可自由移动，拖回镜头附近可重新贴合。");
+            dockNote.setText("竖屏时镜头居中，横屏时数据排在镜头内侧。拖离可自由移动，拖回镜头附近可重新贴合。");
             dockNote.setTextSize(13);
             dockNote.setTextColor(Color.DKGRAY);
             dockNote.setPadding(0, 0, 0, dp(4));

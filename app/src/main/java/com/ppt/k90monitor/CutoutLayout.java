@@ -1,6 +1,6 @@
 package com.ppt.k90monitor;
 
-/** Physical screen coordinates. All dimensions are in pixels, including the hole. */
+/** One capsule in display coordinates, with text kept outside the camera and its rim. */
 final class CutoutLayout {
     static final class Box {
         final int left, top, right, bottom;
@@ -16,20 +16,26 @@ final class CutoutLayout {
         int height() { return bottom - top; }
     }
 
-    final boolean portrait;
-    final Box first, second;
+    final Box frame;
+    // Portrait has two text columns. Landscape uses just the column toward screen center.
+    final Box left, right;
+    final int lensX, lensY;
+    final float radius;
 
-    private CutoutLayout(boolean portrait, Box first, Box second) {
-        this.portrait = portrait;
-        this.first = first;
-        this.second = second;
+    private CutoutLayout(Box frame, Box left, Box right, int lensX, int lensY, float radius) {
+        this.frame = frame;
+        this.left = left;
+        this.right = right;
+        this.lensX = lensX;
+        this.lensY = lensY;
+        this.radius = radius;
     }
 
-    // Only used on known K90s when the ROM supplies no cutout. Rotation is Surface.ROTATION_*.
+    // Only for known K90s when the ROM supplies no cutout. Rotation is Surface.ROTATION_*.
     static Box estimateK90(int w, int h, int rotation) {
         int shortSide = Math.min(w, h);
-        int inset = Math.round(shortSide * .065f);
-        int radius = Math.round(shortSide * .036f);
+        int inset = Math.round(shortSide * .063f);
+        int radius = Math.round(shortSide * .033f);
         int x = w / 2, y = h / 2;
         switch (rotation) {
             case 0: y = inset; break;
@@ -42,54 +48,108 @@ final class CutoutLayout {
     }
 
     static CutoutLayout fit(int w, int h, float density, Box hole) {
-        if (hole == null || hole.width() <= 0 || hole.height() <= 0 ||
+        if (hole == null || hole.width() <= 0 || hole.height() <= 0 || density <= 0 ||
                 hole.left < 0 || hole.top < 0 || hole.right > w || hole.bottom > h) return null;
         int cx = (hole.left + hole.right) / 2;
         int cy = (hole.top + hole.bottom) / 2;
         int side = Math.min(w, h);
-        int edge = Math.max(1, Math.round(3 * density));
-        int gap = Math.max(Math.round(4 * density), Math.round(side * .01f));
-        if (w < h) {
-            // Keep the clock, notifications, signal and battery outside the middle 39%.
-            if (Math.abs(cx - w / 2) > w / 12 || Math.min(cy, h - cy) > side / 7) return null;
-            int reserve = Math.round(w * .305f);
-            int width = Math.min(Math.round(80 * density),
-                    Math.min(hole.left, w - hole.right) - gap - reserve);
-            int height = Math.min(Math.round(34 * density), Math.round(side * .083f));
-            if (width < 44 * density || height < 23 * density) return null;
-            int y = Math.max(edge, Math.min(cy - height / 2, h - edge - height));
-            int end = hole.left - gap, start = hole.right + gap;
-            return new CutoutLayout(true, new Box(end - width, y, end, y + height),
-                    new Box(start, y, start + width, y + height));
+        boolean portrait = w < h;
+        int diameter = portrait ? hole.width() : hole.height();
+        // Some ROMs extend the reported safe rectangle all the way to the bezel.
+        if (hole.top == 0 && hole.height() > diameter) cy = hole.bottom - diameter / 2;
+        if (hole.bottom == h && hole.height() > diameter) cy = hole.top + diameter / 2;
+        if (hole.left == 0 && hole.width() > diameter) cx = hole.right - diameter / 2;
+        if (hole.right == w && hole.width() > diameter) cx = hole.left + diameter / 2;
+
+        int along = portrait ? cx : cy;
+        int depth = portrait ? Math.min(cy, h - cy) : Math.min(cx, w - cx);
+        if (Math.abs(along - side / 2) > side / 12 || depth > side / 7 || diameter > side / 9) return null;
+        int half = Math.min(Math.round(Math.min(16 * density, side * .041f)), depth - 1);
+        if (half < 11 * density) return null;
+        float rim = Math.min(.85f * half, Math.max(.70f * half, diameter / 2f + density));
+        int clearance = (int) Math.ceil(Math.max(rim, diameter / 2f) + 3.5f * density);
+        int pad = Math.round(.44f * half);
+        int y = cy - half, bottom = cy + half;
+
+        if (portrait) {
+            // Leave at least 30.5% of the status bar free at each end for system icons.
+            int wing = Math.min(Math.round(83 * density), Math.min(cx, w - cx) - Math.round(.305f * w));
+            if (wing - clearance - pad < 36 * density) return null;
+            Box frame = new Box(cx - wing, y, cx + wing, bottom);
+            return new CutoutLayout(frame, new Box(frame.left + pad, y, cx - clearance, bottom),
+                    new Box(cx + clearance, y, frame.right - pad, bottom), cx, cy, rim);
         }
-        if (Math.abs(cy - h / 2) > h / 12 || Math.min(cx, w - cx) > side / 7) return null;
-        int width = Math.min(Math.round(132 * density), Math.round(side * .31f));
-        int height = Math.round(19 * density);
-        int end = hole.top - gap, start = hole.bottom + gap;
-        if (width < 88 * density || end - height < edge || start + height > h - edge) return null;
-        int x = cx < w / 2 ? edge : w - edge - width;
-        return new CutoutLayout(false, new Box(x, end - height, x + width, end),
-                new Box(x, start, x + width, start + height));
+
+        // On its side the lens itself becomes the round end of the capsule.
+        int width = Math.round(Math.min(84 * density, side * .194f));
+        if (width < 58 * density) return null;
+        if (cx < w / 2) {
+            int start = Math.max(hole.right, cx + clearance);
+            return new CutoutLayout(new Box(cx - half, y, start + width + pad, bottom),
+                    null, new Box(start, y, start + width, bottom), cx, cy, rim);
+        }
+        int end = Math.min(hole.left, cx - clearance);
+        return new CutoutLayout(new Box(end - width - pad, y, cx + half, bottom),
+                new Box(end - width, y, end, bottom), null, cx, cy, rim);
     }
 
     boolean near(float x, float y, int slop) {
-        return x >= first.left - slop && x <= second.right + slop &&
-                y >= first.top - slop && y <= second.bottom + slop;
+        return x >= frame.left - slop && x <= frame.right + slop &&
+                y >= frame.top - slop && y <= frame.bottom + slop;
     }
 
-    /** Same data and reading order in the two panes and the original floating box. */
-    static final class Readout {
-        final String top, bottom, left, right;
+    static final class Field {
+        final String label, value, unit;
 
-        Readout(String freq, String cpuGpu, String batteryCooler, String traffic) {
-            top = join(freq, cpuGpu, " ");
-            bottom = join(batteryCooler, traffic, " ");
-            left = join(freq, batteryCooler, "\n");
-            right = join(cpuGpu, traffic, "\n");
+        Field(String label, String value, String unit) {
+            this.label = label;
+            this.value = value;
+            this.unit = unit;
         }
 
-        static String join(String a, String b, String separator) {
-            return a.isEmpty() ? b : b.isEmpty() ? a : a + separator + b;
+        static Field speed(String arrow, String speed) {
+            int split = Math.max(0, speed.length() - 1);
+            return new Field(arrow, speed.substring(0, split), speed.substring(split));
+        }
+
+        boolean isRate() { return label.equals("↓") || label.equals("↑"); }
+    }
+
+    /** Keep the original compact strings for free mode and accessibility. */
+    static final class Readout {
+        final Field[] upper, lower;
+        final String top, bottom;
+        final boolean splitByRow;
+
+        Readout(String frequency, String cpu, String gpu, String battery, String cooler, String down, String up) {
+            upper = new Field[]{new Field("F", frequency, "GHz"), new Field("C", cpu, "°"),
+                    new Field("G", gpu, "°")};
+            lower = new Field[]{new Field("B", battery, "°"), new Field("R", cooler, "°"),
+                    Field.speed("↓", down), Field.speed("↑", up)};
+            top = compact(upper);
+            bottom = compact(lower);
+            boolean leftEmpty = frequency.isEmpty() && battery.isEmpty() && cooler.isEmpty();
+            boolean rightEmpty = cpu.isEmpty() && gpu.isEmpty() && down.isEmpty() && up.isEmpty();
+            splitByRow = (leftEmpty || rightEmpty) && !top.isEmpty() && !bottom.isEmpty();
+        }
+
+        private static String compact(Field[] row) {
+            StringBuilder out = new StringBuilder();
+            for (Field field : row) {
+                if (field.value.isEmpty()) continue;
+                if (out.length() > 0) out.append(' ');
+                out.append(field.label);
+                if (!field.isRate()) out.append(':');
+                out.append(field.value);
+                if (field.isRate()) out.append(field.unit);
+                else if (field.label.equals("F")) out.append('G');
+            }
+            return out.toString();
+        }
+
+        String text() {
+            if (top.isEmpty()) return bottom.isEmpty() ? "—" : bottom;
+            return bottom.isEmpty() ? top : top + "\n" + bottom;
         }
     }
 }

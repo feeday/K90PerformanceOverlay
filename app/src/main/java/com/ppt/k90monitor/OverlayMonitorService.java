@@ -29,8 +29,6 @@ import android.widget.Toast;
 
 import java.util.Locale;
 
-import static com.ppt.k90monitor.CutoutLayout.Readout.join;
-
 public class OverlayMonitorService extends Service {
     public static final String PREFS = "k90_monitor_prefs";
     public static final String KEY_MODE = "display_mode";
@@ -200,15 +198,13 @@ public class OverlayMonitorService extends Service {
             if (footer != null) footer.setVisibility(View.GONE);
             if (ftpInfo != null) ftpInfo.setVisibility(View.GONE);
             String f = Float.isFinite(s.cpuFreqMHz) && s.cpuFreqMHz > 0f
-                    ? String.format(Locale.US, "F:%.2fG", s.cpuFreqMHz / 1000f) : "";
-            String cg = join(compactTemp("C", s.cpuTempC), compactTemp("G", s.gpuTempC), " ");
-            String br = join(compactTemp("B", s.batteryTempC),
-                    hasLiveRedMagic ? compactTemp("R", r.clampTempC) : "", " ");
+                    ? String.format(Locale.US, "%.2f", s.cpuFreqMHz / 1000f) : "";
             String down = Double.isFinite(n.downBytesPerSec) && n.downBytesPerSec >= 0
-                    ? "↓" + compactSpeed(n.downBytesPerSec) : "";
+                    ? compactSpeed(n.downBytesPerSec) : "";
             String up = Double.isFinite(n.upBytesPerSec) && n.upBytesPerSec >= 0
-                    ? "↑" + compactSpeed(n.upBytesPerSec) : "";
-            compact = new CutoutLayout.Readout(f, cg, br, join(down, up, " "));
+                    ? compactSpeed(n.upBytesPerSec) : "";
+            compact = new CutoutLayout.Readout(f, compactTemp(s.cpuTempC), compactTemp(s.gpuTempC),
+                    compactTemp(s.batteryTempC), hasLiveRedMagic ? compactTemp(r.clampTempC) : "", down, up);
             renderCompact();
             return;
         }
@@ -320,8 +316,8 @@ public class OverlayMonitorService extends Service {
         ftpUpBps = 0d;
     }
 
-    private String compactTemp(String label, float c) {
-        return Float.isFinite(c) ? label + ":" + Math.round(c) : "";
+    private String compactTemp(float c) {
+        return Float.isFinite(c) ? Integer.toString(Math.round(c)) : "";
     }
 
     @Override public void onConfigurationChanged(Configuration config) {
@@ -376,8 +372,7 @@ public class OverlayMonitorService extends Service {
         int screen = screenWidthPx();
         int budget = Math.max(1, Math.min(dp(180), screen - dp(16)));
         String line1 = compact.top, line2 = compact.bottom;
-        String content = join(line1, line2, "\n");
-        if (content.isEmpty()) content = "—";
+        String content = compact.text();
         float widest = Math.max(text.getPaint().measureText(line1), text.getPaint().measureText(line2));
         if (widest > budget) {
             text.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, text.getTextSize() * budget / (widest + 1));
