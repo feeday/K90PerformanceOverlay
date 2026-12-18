@@ -134,43 +134,32 @@ final class CutoutLayout {
         }
 
         boolean isRate() { return label.equals("↓") || label.equals("↑"); }
-
-        String speedUnit(boolean expanded) {
-            if (!expanded || unit.isEmpty()) return unit;
-            switch (unit) {
-                case "B": return "B/s";
-                case "K": return "KB/s";
-                case "M": return "MB/s";
-                case "G": return "GB/s";
-                default: return unit;
-            }
-        }
     }
 
-    static final class Column {
-        final Field top, bottom;
-
-        Column(Field top, Field bottom) {
-            this.top = top;
-            this.bottom = bottom;
-        }
-
-        boolean empty() { return top.value.isEmpty() && bottom.value.isEmpty(); }
-    }
-
-    /** Docked fields have stable columns. Free mode retains the original two strings. */
+    /** The dock has a separate frequency value and two compact rows. */
     static final class Readout {
-        final Column frequencyBattery, chip, rates;
-        final Field cooler;
+        final Field frequency;
+        final Field[] temperatures, rates;
         final String top, bottom;
 
         Readout(String frequency, String cpu, String gpu, String battery, String cooler, String down, String up) {
-            frequencyBattery = new Column(new Field("F", frequency, "G"), new Field("B", battery, "°"));
-            chip = new Column(new Field("C", cpu, "°"), new Field("G", gpu, "°"));
-            rates = new Column(Field.speed("↓", down), Field.speed("↑", up));
-            this.cooler = new Field("R", cooler, "°");
-            top = compact(frequencyBattery.top, chip.top, chip.bottom);
-            bottom = compact(frequencyBattery.bottom, this.cooler, rates.top, rates.bottom);
+            this.frequency = new Field("F", frequency, "G");
+            Field c = new Field("C", cpu, "°"), g = new Field("G", gpu, "°");
+            Field b = new Field("B", battery, "°"), r = new Field("R", cooler, "°");
+            Field download = Field.speed("↓", down), upload = Field.speed("↑", up);
+            temperatures = present(c, g, b, r);
+            rates = present(download, upload);
+            // Keep the free window and accessibility strings unchanged.
+            top = compact(this.frequency, c, g);
+            bottom = compact(b, r, download, upload);
+        }
+
+        private static Field[] present(Field... fields) {
+            int count = 0;
+            for (Field field : fields) {
+                if (!field.value.isEmpty()) fields[count++] = field;
+            }
+            return count == fields.length ? fields : java.util.Arrays.copyOf(fields, count);
         }
 
         private static String compact(Field... row) {

@@ -77,7 +77,7 @@ public class MainActivity extends Activity {
         root.addView(title, new LinearLayout.LayoutParams(-1, -2));
 
         TextView desc = new TextView(this);
-        desc.setText("温度模式显示 F 频率（GHz）、C CPU 温度、G GPU 温度、B 电池温度、R 背夹温度和实时网速。无数据自动隐藏。"
+        desc.setText("温度模式显示 CPU 频率（GHz）、C CPU 温度、G GPU 温度、B 电池温度、R 背夹温度和实时网速。无数据自动隐藏。"
                 + "\n\n全部模式可查看完整性能、温度、RAM、网速及 FTP 开关。"
                 + "\n\nCPU 压力测试支持 30 秒至 60 分钟，关键结果优先显示，详细诊断可展开。");
         desc.setTextSize(15);
@@ -127,7 +127,7 @@ public class MainActivity extends Activity {
             }
 
             TextView dockNote = new TextView(this);
-            dockNote.setText("竖屏左侧上排 F、C，下排 B、G。右侧上排 ↓ 下载，下排 ↑ 上传。横屏时数据排在镜头内侧。拖离可自由移动，拖回镜头附近可重新贴合。");
+            dockNote.setText("左侧大字显示 CPU 频率。右侧上排显示 C、G、B 温度和可选的 R 背夹温度，下排并排显示 ↓ 下载和 ↑ 上传。横屏时数据靠镜头内侧排列。拖离可自由移动，拖回镜头附近可重新贴合。");
             dockNote.setTextSize(13);
             dockNote.setTextColor(Color.DKGRAY);
             dockNote.setPadding(0, 0, 0, dp(4));

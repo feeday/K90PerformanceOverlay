@@ -98,26 +98,28 @@ public final class CutoutLayoutTest {
 
         Readout r = new Readout("2.44", "41", "40", "34", "", "1009B", "1.3K");
         check(r.top.equals("F:2.44G C:41 G:40") && r.bottom.equals("B:34 ↓1009B ↑1.3K"), "Free mode");
-        check(r.frequencyBattery.top.label.equals("F") && r.frequencyBattery.top.value.equals("2.44")
-                && r.frequencyBattery.bottom.label.equals("B") && r.frequencyBattery.bottom.value.equals("34"),
-                "Frequency over battery");
-        check(r.chip.top.label.equals("C") && r.chip.top.value.equals("41")
-                && r.chip.bottom.label.equals("G") && r.chip.bottom.value.equals("40"), "CPU over GPU");
-        check(r.rates.top.label.equals("↓") && r.rates.top.value.equals("1009")
-                && r.rates.bottom.label.equals("↑") && r.rates.bottom.value.equals("1.3"), "Download over upload");
-        check(r.rates.top.speedUnit(true).equals("B/s") && r.rates.bottom.speedUnit(true).equals("KB/s")
-                && r.rates.bottom.speedUnit(false).equals("K"), "Rate units");
-        check(r.cooler.value.isEmpty(), "No phantom cooler");
+        check(r.frequency.label.equals("F") && r.frequency.value.equals("2.44"), "Isolated frequency");
+        check(r.temperatures.length == 3 && r.temperatures[0].label.equals("C")
+                && r.temperatures[0].value.equals("41") && r.temperatures[1].label.equals("G")
+                && r.temperatures[1].value.equals("40") && r.temperatures[2].label.equals("B")
+                && r.temperatures[2].value.equals("34"), "CPU, GPU, battery on the top row");
+        check(r.rates.length == 2 && r.rates[0].label.equals("↓") && r.rates[0].value.equals("1009")
+                && r.rates[0].unit.equals("B") && r.rates[1].label.equals("↑")
+                && r.rates[1].value.equals("1.3") && r.rates[1].unit.equals("K"), "Both rates on one row");
         r = new Readout("", "105", "", "43", "-12", "", "");
         check(r.text().equals("C:105\nB:43 R:-12"), "Missing fields or negative cooler");
-        check(r.rates.empty() && r.cooler.value.equals("-12"), "Cooler without network");
-        r = new Readout("", "76", "", "", "", "0B", "1B");
-        check(r.frequencyBattery.empty() && !r.chip.empty() && r.rates.top.value.equals("0"),
-                "Keep the zero rate when a sensor is missing");
+        check(r.rates.length == 0 && r.temperatures.length == 3 && r.temperatures[1].label.equals("B")
+                && r.temperatures[2].value.equals("-12"), "No gap for unavailable GPU or network");
+        r = new Readout("1.02", "42", "41", "37", "", "0B", "0B");
+        check(r.temperatures.length == 3 && r.rates.length == 2 && r.rates[0].value.equals("0")
+                && r.rates[1].value.equals("0"), "Idle network is still a reading");
         r = new Readout("1.79", "42", "40", "33", "-3", "2.0M", "1.2G");
-        check(r.rates.top.speedUnit(true).equals("MB/s") && r.rates.bottom.speedUnit(true).equals("GB/s"),
-                "Large rate units");
+        check(r.temperatures.length == 4 && r.temperatures[3].label.equals("R")
+                && r.temperatures[3].value.equals("-3"), "Cooler belongs after battery");
         check(r.text().equals("F:1.79G C:42 G:40\nB:33 R:-3 ↓2.0M ↑1.2G"), "Free mode with cooler");
+        r = new Readout("", "", "", "", "", "", "38K");
+        check(r.frequency.value.isEmpty() && r.temperatures.length == 0 && r.rates.length == 1
+                && r.rates[0].label.equals("↑") && r.text().equals("↑38K"), "Upload only");
         check(new Readout("", "", "", "", "", "", "").text().equals("—"), "Missing values");
         System.out.println("PASS: four orientations, bezel offsets, " + cases + " fallback layouts and readouts");
     }
