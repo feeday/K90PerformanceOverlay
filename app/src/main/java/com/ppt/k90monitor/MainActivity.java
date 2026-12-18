@@ -18,6 +18,7 @@ import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -102,6 +103,23 @@ public class MainActivity extends Activity {
         fullMode.setOnClickListener(v -> setMode(OverlayMonitorService.MODE_FULL));
         row.addView(fullMode, weightedButton());
         root.addView(row, new LinearLayout.LayoutParams(-1, -2));
+
+        if (Build.VERSION.SDK_INT >= 30) {
+            CheckBox dock = new CheckBox(this);
+            dock.setText("温度模式贴合挖孔");
+            dock.setTextColor(Color.DKGRAY);
+            dock.setChecked(OverlayMonitorService.dockEnabled(prefs));
+            dock.setOnCheckedChangeListener((button, checked) ->
+                    prefs.edit().putBoolean(OverlayMonitorService.KEY_DOCK, checked).apply());
+            root.addView(dock, new LinearLayout.LayoutParams(-1, -2));
+
+            TextView dockNote = new TextView(this);
+            dockNote.setText("竖屏分列在镜头左右，横屏分列在镜头上下。拖离可自由移动，拖回镜头附近可重新贴合。");
+            dockNote.setTextSize(13);
+            dockNote.setTextColor(Color.DKGRAY);
+            dockNote.setPadding(0, 0, 0, dp(4));
+            root.addView(dockNote, new LinearLayout.LayoutParams(-1, -2));
+        }
 
         Button start = makeButton("3. 开始悬浮监控");
         start.setOnClickListener(v -> startMonitor());
@@ -318,7 +336,7 @@ public class MainActivity extends Activity {
         if (status == null || bridge == null) return;
         RedMagicBridgeReader.State s = bridge.read();
         String rmState = (!s.fileExists || s.stale || s.fanRpm < 0) ? "无实时数据" : "实时数据 ✓";
-        String mode = prefs.getString(OverlayMonitorService.KEY_MODE, OverlayMonitorService.MODE_FULL);
+        String mode = OverlayMonitorService.displayMode(prefs);
         status.setText("悬浮窗权限：" + (Settings.canDrawOverlays(this) ? "已开启 ✓" : "未开启 ✗") +
                 "\n显示模式：" + (OverlayMonitorService.MODE_TEMP.equals(mode) ? "温度模式" : "全部模式") +
                 "\nCPU 压力测试：已集成 ✓" +

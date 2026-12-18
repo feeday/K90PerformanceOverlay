@@ -8,6 +8,7 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.graphics.Typeface;
@@ -28,9 +29,14 @@ import android.widget.Toast;
 
 import java.util.Locale;
 
+import static com.ppt.k90monitor.CutoutLayout.Readout.join;
+
 public class OverlayMonitorService extends Service {
     public static final String PREFS = "k90_monitor_prefs";
     public static final String KEY_MODE = "display_mode";
+    static final String KEY_DOCK = "temperature_camera_dock";
+    static final boolean IS_K90 = "2510DRK44C".equalsIgnoreCase(Build.MODEL)
+            || "Redmi K90".equalsIgnoreCase(Build.MODEL) || "annibale".equalsIgnoreCase(Build.DEVICE);
     public static final String MODE_TEMP = "temperature";
     public static final String MODE_FULL = "full";
 
@@ -52,6 +58,17 @@ public class OverlayMonitorService extends Service {
     private RedMagicBridgeReader redMagic;
     private NetworkDisplayReader netDisplay;
     private SharedPreferences prefs;
+    private CameraDock dock;
+    private CutoutLayout.Readout compact;
+    private boolean detached, draggingOut, dockFailed;
+
+    static String displayMode(SharedPreferences prefs) {
+        return prefs.getString(KEY_MODE, IS_K90 ? MODE_TEMP : MODE_FULL);
+    }
+
+    static boolean dockEnabled(SharedPreferences prefs) {
+        return Build.VERSION.SDK_INT >= 30 && prefs.getBoolean(KEY_DOCK, IS_K90);
+    }
 
     private long lastFtpDownBytes;
     private long lastFtpUpBytes;
@@ -169,35 +186,38 @@ public class OverlayMonitorService extends Service {
         box.setOnTouchListener(new DragTouchListener());
         box.setOnLongClickListener(v -> { stopSelf(); return true; });
         overlay = box;
+        if (MODE_TEMP.equals(displayMode(prefs)) && dockEnabled(prefs)) box.setVisibility(View.GONE);
         windowManager.addView(overlay, lp);
         updateFtpUi();
     }
 
     private void updateMetrics(MetricReader.Snapshot s, RedMagicBridgeReader.State r, NetworkDisplayReader.State n) {
         if (text == null) return;
-        String mode = prefs.getString(KEY_MODE, MODE_FULL);
+        String mode = displayMode(prefs);
         boolean hasLiveRedMagic = r.fileExists && !r.stale && r.fanRpm >= 0;
 
         if (MODE_TEMP.equals(mode)) {
             if (footer != null) footer.setVisibility(View.GONE);
             if (ftpInfo != null) ftpInfo.setVisibility(View.GONE);
-            java.util.ArrayList<String> first = new java.util.ArrayList<>(3);
-            java.util.ArrayList<String> second = new java.util.ArrayList<>(4);
-            if (Float.isFinite(s.cpuFreqMHz) && s.cpuFreqMHz > 0f) {
-                first.add(String.format(Locale.US, "F:%.2fG", s.cpuFreqMHz / 1000f));
-            }
-            appendCompactTemp(first, "C", s.cpuTempC);
-            appendCompactTemp(first, "G", s.gpuTempC);
-            appendCompactTemp(second, "B", s.batteryTempC);
-            if (hasLiveRedMagic) appendCompactTemp(second, "R", r.clampTempC);
-            if (Double.isFinite(n.downBytesPerSec) && n.downBytesPerSec >= 0)
-                second.add("↓" + compactSpeed(n.downBytesPerSec));
-            if (Double.isFinite(n.upBytesPerSec) && n.upBytesPerSec >= 0)
-                second.add("↑" + compactSpeed(n.upBytesPerSec));
-            showCompact(first, second);
+            String f = Float.isFinite(s.cpuFreqMHz) && s.cpuFreqMHz > 0f
+                    ? String.format(Locale.US, "F:%.2fG", s.cpuFreqMHz / 1000f) : "";
+            String cg = join(compactTemp("C", s.cpuTempC), compactTemp("G", s.gpuTempC), " ");
+            String br = join(compactTemp("B", s.batteryTempC),
+                    hasLiveRedMagic ? compactTemp("R", r.clampTempC) : "", " ");
+            String down = Double.isFinite(n.downBytesPerSec) && n.downBytesPerSec >= 0
+                    ? "↓" + compactSpeed(n.downBytesPerSec) : "";
+            String up = Double.isFinite(n.upBytesPerSec) && n.upBytesPerSec >= 0
+                    ? "↑" + compactSpeed(n.upBytesPerSec) : "";
+            compact = new CutoutLayout.Readout(f, cg, br, join(down, up, " "));
+            renderCompact();
             return;
         }
 
+        if (compact != null) {
+            compact = null;
+            resetDock();
+        }
+        overlay.setVisibility(View.VISIBLE);
         overlay.setPadding(dp(10), dp(7), dp(10), dp(7));
         text.setTextSize(12);
         text.setMaxLines(Integer.MAX_VALUE);
@@ -300,8 +320,43 @@ public class OverlayMonitorService extends Service {
         ftpUpBps = 0d;
     }
 
-    private void appendCompactTemp(java.util.List<String> items, String label, float c) {
-        if (Float.isFinite(c)) items.add(label + ":" + Math.round(c));
+    private String compactTemp(String label, float c) {
+        return Float.isFinite(c) ? label + ":" + Math.round(c) : "";
+    }
+
+    @Override public void onConfigurationChanged(Configuration config) {
+        super.onConfigurationChanged(config);
+        if (dock != null) {
+            dock.refresh();
+            renderCompact();
+        }
+    }
+
+    private void resetDock() {
+        if (dock != null) dock.close();
+        dock = null;
+        detached = draggingOut = dockFailed = false;
+    }
+
+    private void renderCompact() {
+        if (destroyed || compact == null || draggingOut) return;
+        if (Build.VERSION.SDK_INT < 30 || !dockEnabled(prefs)) {
+            resetDock();
+        } else if (!dockFailed) {
+            try {
+                if (dock == null) dock = new CameraDock(this, handler, new DragTouchListener(), this::renderCompact);
+                if (!detached && dock.show(compact)) {
+                    overlay.setVisibility(View.GONE);
+                    return;
+                }
+                dock.hide(false);
+            } catch (RuntimeException e) {
+                resetDock();
+                dockFailed = true;
+                android.util.Log.w("K90Monitor", "Cannot attach camera overlay, using free window", e);
+            }
+        }
+        showFreeCompact();
     }
 
     private int screenWidthPx() {
@@ -313,14 +368,15 @@ public class OverlayMonitorService extends Service {
     }
 
     /** Fixed semantic rows. Only populated fields take up space. */
-    private void showCompact(java.util.List<String> first, java.util.List<String> second) {
+    private void showFreeCompact() {
+        overlay.setVisibility(View.VISIBLE);
         overlay.setPadding(dp(5), dp(3), dp(5), dp(3));
         text.setTextSize(11);
         text.setMaxLines(2);
         int screen = screenWidthPx();
         int budget = Math.max(1, Math.min(dp(180), screen - dp(16)));
-        String line1 = String.join(" ", first), line2 = String.join(" ", second);
-        String content = line1.isEmpty() ? line2 : line2.isEmpty() ? line1 : line1 + "\n" + line2;
+        String line1 = compact.top, line2 = compact.bottom;
+        String content = join(line1, line2, "\n");
         if (content.isEmpty()) content = "—";
         float widest = Math.max(text.getPaint().measureText(line1), text.getPaint().measureText(line2));
         if (widest > budget) {
@@ -328,14 +384,18 @@ public class OverlayMonitorService extends Service {
         }
         text.setMaxWidth(budget + 2);
         text.setText(content);
-        float contentWidth = 0;
-        for (String line : content.split("\n")) contentWidth = Math.max(contentWidth, text.getPaint().measureText(line));
-        int maxX = Math.max(0, screen - (int)Math.ceil(contentWidth) - dp(12));
-        int x = Math.max(0, Math.min(lp.x, maxX));
-        if (x != lp.x) {
-            lp.x = x;
+        overlay.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED);
+        int oldX = lp.x, oldY = lp.y;
+        clampFreePosition(screen);
+        if (oldX != lp.x || oldY != lp.y) {
             try { windowManager.updateViewLayout(overlay, lp); } catch (RuntimeException ignored) { }
         }
+    }
+
+    private void clampFreePosition(int screenWidth) {
+        lp.x = Math.max(0, Math.min(lp.x, screenWidth - overlay.getMeasuredWidth()));
+        lp.y = Math.max(0, Math.min(lp.y,
+                getResources().getDisplayMetrics().heightPixels - overlay.getMeasuredHeight()));
     }
 
     // Short B/s, KiB/s, MiB/s and GiB/s labels for the compact window.
@@ -386,6 +446,7 @@ public class OverlayMonitorService extends Service {
 
     @Override public void onDestroy() {
         destroyed = true;
+        resetDock();
         sampler.shutdownNow();
         handler.removeCallbacksAndMessages(null);
         if (windowManager != null && overlay != null) {
@@ -400,22 +461,46 @@ public class OverlayMonitorService extends Service {
     private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
 
     private class DragTouchListener implements View.OnTouchListener {
-        float downRawX, downRawY; int downX, downY; long downAt; boolean moved;
+        float downRawX, downRawY;
+        int downX, downY;
+        boolean moved;
+
         @Override public boolean onTouch(View v, MotionEvent e) {
+            if (destroyed || (v != overlay && dock == null)) return false;
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
-                    downRawX = e.getRawX(); downRawY = e.getRawY(); downX = lp.x; downY = lp.y; downAt = System.currentTimeMillis(); moved = false; return true;
+                    downRawX = e.getRawX(); downRawY = e.getRawY();
+                    downX = lp.x; downY = lp.y;
+                    moved = false;
+                    return true;
                 case MotionEvent.ACTION_MOVE:
                     float dx = e.getRawX() - downRawX, dy = e.getRawY() - downRawY;
-                    if (Math.abs(dx) > dp(3) || Math.abs(dy) > dp(3)) moved = true;
+                    if (!moved && Math.abs(dx) <= dp(3) && Math.abs(dy) <= dp(3)) return true;
+                    if (!moved && v != overlay) {
+                        draggingOut = true;
+                        dock.hide(true);
+                        showFreeCompact();
+                        downX = Math.round(downRawX) - overlay.getMeasuredWidth() / 2;
+                        downY = Math.round(downRawY) - overlay.getMeasuredHeight() / 2;
+                    }
+                    moved = true;
                     lp.x = downX + Math.round(dx); lp.y = downY + Math.round(dy);
-                     if (MODE_TEMP.equals(prefs.getString(KEY_MODE, MODE_FULL))) {
-                         lp.x = Math.max(0, Math.min(lp.x, Math.max(0, screenWidthPx() - overlay.getWidth())));
-                     }
+                    if (compact != null) clampFreePosition(screenWidthPx());
                     try { windowManager.updateViewLayout(overlay, lp); } catch (Throwable ignored) { }
                     return true;
                 case MotionEvent.ACTION_UP:
-                    if (!moved && System.currentTimeMillis() - downAt >= 650) stopSelf();
+                    if (!moved && e.getEventTime() - e.getDownTime() >= 650) stopSelf();
+                    if (moved && dock != null) {
+                        draggingOut = false;
+                        detached = !dock.near(e.getRawX(), e.getRawY(), dp(10));
+                        renderCompact();
+                    }
+                    return true;
+                case MotionEvent.ACTION_CANCEL:
+                    if (draggingOut) {
+                        draggingOut = false;
+                        renderCompact();
+                    }
                     return true;
                 default: return true;
             }
