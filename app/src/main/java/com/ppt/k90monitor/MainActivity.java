@@ -2,6 +2,7 @@ package com.ppt.k90monitor;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -111,7 +112,17 @@ public class MainActivity extends Activity {
             dock.setChecked(OverlayMonitorService.dockEnabled(prefs));
             dock.setOnCheckedChangeListener((button, checked) ->
                     prefs.edit().putBoolean(OverlayMonitorService.KEY_DOCK, checked).apply());
-            root.addView(dock, new LinearLayout.LayoutParams(-1, -2));
+            if (OverlayMonitorService.IS_K90) {
+                LinearLayout dockRow = new LinearLayout(this);
+                dockRow.setGravity(Gravity.CENTER_VERTICAL);
+                dockRow.addView(dock, new LinearLayout.LayoutParams(0, -2, 1f));
+                Button trim = makeButton("微调");
+                trim.setOnClickListener(v -> showCameraTrim());
+                dockRow.addView(trim, new LinearLayout.LayoutParams(-2, -2));
+                root.addView(dockRow, new LinearLayout.LayoutParams(-1, -2));
+            } else {
+                root.addView(dock, new LinearLayout.LayoutParams(-1, -2));
+            }
 
             TextView dockNote = new TextView(this);
             dockNote.setText("竖屏时镜头居中，横屏时数据排在镜头内侧。拖离可自由移动，拖回镜头附近可重新贴合。");
@@ -199,6 +210,42 @@ public class MainActivity extends Activity {
         note.setPadding(0, dp(16), 0, dp(16));
         root.addView(note, new LinearLayout.LayoutParams(-1, -2));
         return scroll;
+    }
+
+    private void showCameraTrim() {
+        LinearLayout controls = new LinearLayout(this);
+        controls.setPadding(dp(12), 0, dp(12), 0);
+        Button up = makeButton("上移 1 px");
+        Button reset = makeButton("复位");
+        Button down = makeButton("下移 1 px");
+        for (Button b : new Button[]{up, reset, down}) {
+            b.setTextSize(14);
+            b.setPadding(dp(2), 0, dp(2), 0);
+            controls.addView(b, weightedButton());
+        }
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setMessage("默认上移半个数字高度。贴合挖孔时调整立即生效，横屏自动换向，靠近屏幕边缘时自动限位。")
+                .setView(controls)
+                .setPositiveButton("完成", null)
+                .create();
+        Runnable update = () -> {
+            int px = prefs.getInt(CameraDock.KEY_TRIM, 0);
+            String offset = px == 0 ? "默认" : (px > 0 ? "额外上移 " : "额外下移 ") + Math.abs(px) + " px";
+            dialog.setTitle("挖孔位置 · " + offset);
+            up.setEnabled(px < CameraDock.MAX_TRIM);
+            down.setEnabled(px > -CameraDock.MAX_TRIM);
+            reset.setEnabled(px != 0);
+        };
+        View.OnClickListener adjust = v -> {
+            int px = prefs.getInt(CameraDock.KEY_TRIM, 0);
+            prefs.edit().putInt(CameraDock.KEY_TRIM, v == reset ? 0 : px + (v == up ? 1 : -1)).apply();
+            update.run();
+        };
+        up.setOnClickListener(adjust);
+        reset.setOnClickListener(adjust);
+        down.setOnClickListener(adjust);
+        update.run();
+        dialog.show();
     }
 
     private TextView sectionTitle(String value) {

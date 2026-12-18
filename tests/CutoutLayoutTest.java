@@ -39,6 +39,31 @@ public final class CutoutLayoutTest {
         }
     }
 
+    private static void verifyOffset(int w, int h, CutoutLayout base, int rotation) {
+        final int[] x = {0, -1, 0, 1}, y = {-1, 0, 1, 0};
+        for (int trim : new int[]{-24, -1, 0, 1, 24}) {
+            CutoutLayout shifted = base.alignedK90(w, h, 18, trim);
+            int dx = shifted.lensX - base.lensX, dy = shifted.lensY - base.lensY;
+            if (Math.abs(trim) <= 1) {
+                check(dx == x[rotation] * (9 + trim) && dy == y[rotation] * (9 + trim),
+                        "Wrong K90 offset for rotation " + rotation);
+            }
+            check(shifted.frame.left >= 1 && shifted.frame.top >= 1 &&
+                    shifted.frame.right < w && shifted.frame.bottom < h, "Offset clips capsule");
+            check(shifted.radius == base.radius, "Offset resized ring");
+            Box[] before = {base.frame, base.left, base.right};
+            Box[] after = {shifted.frame, shifted.left, shifted.right};
+            for (int i = 0; i < before.length; i++) {
+                Box a = before[i], b = after[i];
+                if (a == null) continue;
+                check(b.left == a.left + dx && b.top == a.top + dy && b.right == a.right + dx
+                        && b.bottom == a.bottom + dy, "Window, ring and text must move together");
+            }
+            check(shifted.near(shifted.frame.left, shifted.frame.top, 0), "Snap target was not moved");
+        }
+        check(base.alignedK90(w, h, 17, -9) == base, "Half-pixel rounding or reset");
+    }
+
     public static void main(String[] args) {
         // Reported edge clearances inferred from the two v6.6 screenshots.
         verify(943, 2048, 2.4f, 0, new Box(440, 28, 503, 91));
@@ -48,6 +73,8 @@ public final class CutoutLayoutTest {
         verify(1080, 2340, 2.75f, 0, new Box(488, 0, 592, 106));
         Box inset = new Box(440, 0, 502, 90);
         check(CutoutLayout.fit(943, 2048, 2.4f, inset).lensY == 59, "Bezel padding moved lens");
+        check(CutoutLayout.fit(943, 2048, 2.4f, inset).alignedK90(943, 2048, 18, 0).lensY == 50,
+                "K90 should move up half of an 18 px digit");
         check(CutoutLayout.fit(2048, 943, 2.4f, new Box(1958, 440, 2048, 502)).lensX == 1989, "Right padding");
 
         int cases = 0;
@@ -57,7 +84,9 @@ public final class CutoutLayoutTest {
                     int longSide = Math.round(side * 2.17f);
                     int w = rot % 2 == 0 ? side : longSide;
                     int h = rot % 2 == 0 ? longSide : side;
-                    verify(w, h, (float) side / dp, rot, CutoutLayout.estimateK90(w, h, rot));
+                    Box hole = CutoutLayout.estimateK90(w, h, rot);
+                    verify(w, h, (float) side / dp, rot, hole);
+                    verifyOffset(w, h, CutoutLayout.fit(w, h, (float) side / dp, hole), rot);
                     cases++;
                 }
             }

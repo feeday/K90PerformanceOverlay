@@ -3,6 +3,7 @@ package com.ppt.k90monitor;
 import android.graphics.Canvas;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
+import android.graphics.Rect;
 import android.graphics.Shader;
 import android.graphics.Typeface;
 
@@ -18,6 +19,7 @@ final class CapsulePainter {
     private final Paint number = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint tag = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint unit = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Rect digitBounds = new Rect();
     private LinearGradient surface;
     private int lastTop = -1, lastBottom = -1;
 
@@ -32,12 +34,23 @@ final class CapsulePainter {
         shape.setStrokeCap(Paint.Cap.ROUND);
     }
 
+    private float numberSize(Box box, float textSize) {
+        return Math.min(textSize, box.height() * .315f);
+    }
+
+    // Measure the ink of a stable digit, independent of changing values or row compression.
+    int digitHeight(Box box, float textSize) {
+        number.setTextSize(numberSize(box, textSize));
+        number.getTextBounds("0", 0, 1, digitBounds);
+        return digitBounds.height();
+    }
+
     void draw(Canvas canvas, CutoutLayout layout, Readout data, float textSize) {
         Box box = layout.frame;
         canvas.save();
         canvas.translate(-box.left, -box.top);
         drawBody(canvas, layout);
-        float size = Math.min(textSize, box.height() * .315f);
+        float size = numberSize(box, textSize);
         number.setTextSize(size);
         tag.setTextSize(size * .78f);
         unit.setTextSize(size * .70f);

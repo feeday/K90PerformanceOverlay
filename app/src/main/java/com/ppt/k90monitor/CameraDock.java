@@ -1,6 +1,7 @@
 package com.ppt.k90monitor;
 
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.graphics.Canvas;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
@@ -21,7 +22,10 @@ import java.util.List;
 
 /** One tightly bounded overlay, aligned to the lens in all four rotations. */
 @android.annotation.TargetApi(30)
-final class CameraDock implements DisplayManager.DisplayListener {
+final class CameraDock implements DisplayManager.DisplayListener, SharedPreferences.OnSharedPreferenceChangeListener {
+    static final String KEY_TRIM = "k90_camera_trim_px";
+    static final int MAX_TRIM = 24;
+    private final SharedPreferences prefs;
     private final DisplayManager displays;
     private final Display display;
     private final WindowManager windows;
@@ -33,6 +37,7 @@ final class CameraDock implements DisplayManager.DisplayListener {
     // Called on Android 11+ only. Use a display-wide window context: a small overlay's
     // own root insets may be empty or relative to its local origin.
     CameraDock(Context context, Handler handler, View.OnTouchListener touch, Runnable changed) {
+        prefs = context.getSharedPreferences(OverlayMonitorService.PREFS, Context.MODE_PRIVATE);
         displays = context.getSystemService(DisplayManager.class);
         display = displays.getDisplay(Display.DEFAULT_DISPLAY);
         Context window = context.createDisplayContext(display)
@@ -42,6 +47,7 @@ final class CameraDock implements DisplayManager.DisplayListener {
         this.changed = changed;
         refresh();
         displays.registerDisplayListener(this, handler);
+        if (OverlayMonitorService.IS_K90) prefs.registerOnSharedPreferenceChangeListener(this);
     }
 
     void refresh() {
@@ -63,6 +69,10 @@ final class CameraDock implements DisplayManager.DisplayListener {
                 return;
             }
             layout = CutoutLayout.fit(w, h, capsule.getResources().getDisplayMetrics().density, hole);
+            if (layout != null && OverlayMonitorService.IS_K90) {
+                int height = capsule.painter.digitHeight(layout.frame, capsule.textSize());
+                layout = layout.alignedK90(w, h, height, prefs.getInt(KEY_TRIM, 0));
+            }
         } catch (RuntimeException ignored) {
             // Some ROMs briefly invalidate metrics during rotation. Keep the free overlay usable.
         }
@@ -82,6 +92,13 @@ final class CameraDock implements DisplayManager.DisplayListener {
             }
         }
         return safe;
+    }
+
+    @Override public void onSharedPreferenceChanged(SharedPreferences preferences, String key) {
+        if (!closed && KEY_TRIM.equals(key)) {
+            refresh();
+            changed.run();
+        }
     }
 
     @Override public void onDisplayChanged(int id) {
@@ -115,6 +132,7 @@ final class CameraDock implements DisplayManager.DisplayListener {
 
     void close() {
         closed = true;
+        if (OverlayMonitorService.IS_K90) prefs.unregisterOnSharedPreferenceChangeListener(this);
         displays.unregisterDisplayListener(this);
         capsule.remove(windows);
     }
@@ -168,11 +186,14 @@ final class CameraDock implements DisplayManager.DisplayListener {
             }
         }
 
+        private float textSize() {
+            return TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 10.5f,
+                    getResources().getDisplayMetrics());
+        }
+
         @Override protected void onDraw(Canvas canvas) {
             if (layout == null || data == null) return;
-            float size = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 10.5f,
-                    getResources().getDisplayMetrics());
-            painter.draw(canvas, layout, data, size);
+            painter.draw(canvas, layout, data, textSize());
         }
     }
 }

@@ -14,6 +14,10 @@ final class CutoutLayout {
 
         int width() { return right - left; }
         int height() { return bottom - top; }
+
+        Box offset(int dx, int dy) {
+            return new Box(left + dx, top + dy, right + dx, bottom + dy);
+        }
     }
 
     final Box frame;
@@ -91,6 +95,23 @@ final class CutoutLayout {
         int end = Math.min(hole.left, cx - clearance);
         return new CutoutLayout(new Box(end - width - pad, y, cx + half, bottom),
                 new Box(end - width, y, end, bottom), null, cx, cy, rim);
+    }
+
+    // Portrait "up" always points toward the same physical bezel, even after a 180° flip.
+    CutoutLayout alignedK90(int w, int h, int digitHeight, int trimPx) {
+        int shift = Math.round(digitHeight / 2f) + trimPx;
+        int dx = 0, dy = 0;
+        if (w < h) {
+            dy = lensY < h / 2 ? -shift : shift;
+            dy = Math.max(1 - frame.top, Math.min(dy, h - 1 - frame.bottom));
+        } else {
+            dx = lensX < w / 2 ? -shift : shift;
+            dx = Math.max(1 - frame.left, Math.min(dx, w - 1 - frame.right));
+        }
+        if (dx == 0 && dy == 0) return this;
+        return new CutoutLayout(frame.offset(dx, dy),
+                left == null ? null : left.offset(dx, dy), right == null ? null : right.offset(dx, dy),
+                lensX + dx, lensY + dy, radius);
     }
 
     boolean near(float x, float y, int slop) {
