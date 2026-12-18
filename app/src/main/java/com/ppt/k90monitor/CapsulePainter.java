@@ -8,6 +8,7 @@ import android.graphics.Shader;
 import android.graphics.Typeface;
 
 import com.ppt.k90monitor.CutoutLayout.Box;
+import com.ppt.k90monitor.CutoutLayout.Column;
 import com.ppt.k90monitor.CutoutLayout.Field;
 import com.ppt.k90monitor.CutoutLayout.Readout;
 
@@ -22,6 +23,9 @@ final class CapsulePainter {
     private final Rect digitBounds = new Rect();
     private LinearGradient surface;
     private int lastTop = -1, lastBottom = -1;
+    // All dimensions below are measured at the same reference size, before the common fit.
+    private boolean expandedRates;
+    private float em, labelSlot, freqWidth, chipWidth, coolerWidth, rateWidth, rateDigits, gap;
 
     CapsulePainter() {
         Typeface medium = Typeface.create("sans-serif-medium", Typeface.NORMAL);
@@ -50,25 +54,29 @@ final class CapsulePainter {
         canvas.save();
         canvas.translate(-box.left, -box.top);
         drawBody(canvas, layout);
-        float size = numberSize(box, textSize);
-        number.setTextSize(size);
-        tag.setTextSize(size * .78f);
-        unit.setTextSize(size * .70f);
-        if (data.top.isEmpty() && data.bottom.isEmpty()) {
-            float y = layout.lensY - (number.ascent() + number.descent()) / 2;
-            if (layout.left != null) empty(layout.left, canvas, y);
-            if (layout.right != null) empty(layout.right, canvas, y);
-        } else if (layout.left != null && layout.right != null) {
-            // If all readings on one side are unavailable, distribute the two rows across the lens.
-            if (data.splitByRow) {
-                column(canvas, layout.left, data, 0, 3, 0, 0);
-                column(canvas, layout.right, data, 0, 0, 0, 4);
-            } else {
-                column(canvas, layout.left, data, 0, 1, 0, 2);
-                column(canvas, layout.right, data, 1, 3, 2, 4);
-            }
+        boolean portrait = layout.left != null && layout.right != null;
+        measureGrid(numberSize(box, textSize), portrait && data.cooler.value.isEmpty());
+        float hardware = pairWidth(data.frequencyBattery.empty() ? 0 : freqWidth,
+                data.chip.empty() ? 0 : chipWidth);
+        float traffic = pairWidth(data.cooler.value.isEmpty() ? 0 : coolerWidth,
+                data.rates.empty() ? 0 : rateWidth);
+        Box area = layout.left != null ? layout.left : layout.right;
+        float scale = 1;
+        if (portrait) {
+            if (hardware > 0) scale = Math.min(scale, layout.left.width() / hardware);
+            if (traffic > 0) scale = Math.min(scale, layout.right.width() / traffic);
+        } else if (hardware + traffic > 0) {
+            scale = Math.min(scale, area.width() / pairWidth(hardware, traffic));
+        }
+        if (hardware + traffic == 0) {
+            float y = baseline(layout.lensY);
+            empty(area, canvas, y);
+            if (portrait) empty(layout.right, canvas, y);
+        } else if (portrait) {
+            drawGroup(canvas, layout.left, data, hardware, 0, scale);
+            drawGroup(canvas, layout.right, data, 0, traffic, scale);
         } else {
-            column(canvas, layout.left != null ? layout.left : layout.right, data, 0, 3, 0, 4);
+            drawGroup(canvas, area, data, hardware, traffic, scale);
         }
         canvas.restore();
     }
@@ -109,55 +117,105 @@ final class CapsulePainter {
         c.drawArc(x - r, y - r, x + r, y + r, -79, 158, false, shape);
     }
 
-    private void column(Canvas c, Box b, Readout data, int fromTop, int toTop, int fromBottom, int toBottom) {
-        float mid = (b.top + b.bottom) / 2f;
-        float offset = b.height() * .194f;
-        float upper = width(data.upper, fromTop, toTop);
-        float lower = width(data.lower, fromBottom, toBottom);
-        if (upper > 0) row(c, b, mid - (lower > 0 ? offset : 0), data.upper, fromTop, toTop, upper);
-        if (lower > 0) row(c, b, mid + (upper > 0 ? offset : 0), data.lower, fromBottom, toBottom, lower);
+    // Reserve representative widths once. A rate changing from 0B to 1023B must not
+    // move an arrow, the unit column, a temperature label, or the camera calibration.
+    private void measureGrid(float size, boolean expandedRates) {
+        number.setTextSize(size);
+        if (em == size && this.expandedRates == expandedRates) return;
+        this.expandedRates = expandedRates;
+        em = size;
+        tag.setTextSize(em * .78f);
+        unit.setTextSize(em * .70f);
+        gap = em * .36f;
+        labelSlot = Math.max(tag.measureText("B"), tag.measureText("G")) + .11f * em;
+        freqWidth = labelSlot + number.measureText("8.88") + unit.measureText("G");
+        chipWidth = labelSlot + number.measureText("88") + unit.measureText("°") + .08f * em;
+        coolerWidth = number.measureText("-88") + unit.measureText("°");
+        rateDigits = number.measureText("888") + .08f * em;
+        rateWidth = .66f * em + rateDigits + .06f * em + unit.measureText(expandedRates ? "MB/s" : "M");
     }
 
-    private float width(Field[] fields, int start, int end) {
-        float total = 0, em = number.getTextSize();
-        for (int i = start; i < end; i++) {
-            Field f = fields[i];
-            if (f.value.isEmpty()) continue;
-            if (total > 0) total += .45f * em;
-            total += (f.isRate() ? .48f * em : tag.measureText(f.label)) + .13f * em;
-            total += number.measureText(f.value) + unit.measureText(f.unit);
-        }
-        return total;
+    private float pairWidth(float a, float b) {
+        return a + b + (a > 0 && b > 0 ? gap : 0);
     }
 
-    private void row(Canvas c, Box b, float y, Field[] fields, int start, int end, float width) {
-        float em = number.getTextSize();
-        // Keep the window and baselines still. Only a long row needs to contract.
-        float scale = Math.min(1f, b.width() / width);
+    private void drawGroup(Canvas c, Box box, Readout d, float hardware, float traffic, float sx) {
+        if (hardware + traffic == 0) return;
+        // A single available row can use the middle of its side. Otherwise all
+        // columns share the same two baselines, including when a sensor is missing.
+        boolean cooler = traffic > 0 && !d.cooler.value.isEmpty();
+        boolean top = cooler || (hardware > 0 && (!d.frequencyBattery.top.value.isEmpty()
+                || !d.chip.top.value.isEmpty())) || (traffic > 0 && !d.rates.top.value.isEmpty());
+        boolean bottom = cooler || (hardware > 0 && (!d.frequencyBattery.bottom.value.isEmpty()
+                || !d.chip.bottom.value.isEmpty())) || (traffic > 0 && !d.rates.bottom.value.isEmpty());
+        float sy = Math.min(1, sx / .93f);
+        float offset = top && bottom ? box.height() * .194f / sy : 0;
         c.save();
-        c.translate((b.left + b.right) / 2f, y);
-        c.scale(scale, Math.min(1f, scale / .91f));
-        c.translate(-width / 2f, 0);
-        float x = 0, baseline = -(number.ascent() + number.descent()) / 2;
-        for (int i = start; i < end; i++) {
-            Field f = fields[i];
-            if (f.value.isEmpty()) continue;
-            if (x > 0) x += .45f * em;
-            if (f.isRate()) {
-                arrow(c, x, em, f.label.equals("↓"));
-                x += .48f * em;
-            } else {
-                tag.setColor(f.label.equals("C") || f.label.equals("G") ? SKY : MINT);
-                c.drawText(f.label, x, baseline, tag);
-                x += tag.measureText(f.label);
+        c.translate((box.left + box.right) / 2f, (box.top + box.bottom) / 2f);
+        c.scale(sx, sy);
+        float x = -pairWidth(hardware, traffic) / 2f;
+        if (hardware > 0) {
+            if (!d.frequencyBattery.empty()) {
+                column(c, d.frequencyBattery, x, freqWidth, offset, MINT);
+                x += freqWidth + gap;
             }
-            x += .13f * em;
-            c.drawText(f.value, x, baseline, number);
-            x += number.measureText(f.value);
-            c.drawText(f.unit, x, baseline - (f.unit.equals("°") ? .22f * em : 0), unit);
-            x += unit.measureText(f.unit);
+            if (!d.chip.empty()) {
+                column(c, d.chip, x, chipWidth, offset, SKY);
+                x += chipWidth + gap;
+            }
+        }
+        if (traffic > 0) {
+            if (cooler) {
+                tag.setColor(MINT);
+                String label = d.cooler.label;
+                c.drawText(label, x + (coolerWidth - tag.measureText(label)) / 2, baseline(-offset), tag);
+                value(c, d.cooler.value, d.cooler.unit, x, baseline(offset), coolerWidth, true);
+                x += coolerWidth + gap;
+            }
+            column(c, d.rates, x, rateWidth, offset, SKY);
         }
         c.restore();
+    }
+
+    private float baseline(float y) {
+        return y - (number.ascent() + number.descent()) / 2;
+    }
+
+    private void column(Canvas c, Column col, float x, float width, float offset, int color) {
+        tag.setColor(color);
+        cell(c, col.top, x, -offset, width);
+        cell(c, col.bottom, x, offset, width);
+    }
+
+    private void cell(Canvas c, Field field, float x, float y, float width) {
+        if (field.value.isEmpty()) return;
+        if (field.isRate()) {
+            c.save();
+            c.translate(x, y);
+            arrow(c, 0, em, field.label.equals("↓"));
+            c.restore();
+            float start = x + .66f * em;
+            value(c, field.value, "", start, baseline(y), rateDigits, true);
+            c.drawText(field.speedUnit(expandedRates), start + rateDigits + .06f * em, baseline(y), unit);
+        } else {
+            c.drawText(field.label, x, baseline(y), tag);
+            value(c, field.value, field.unit, x + labelSlot, baseline(y), width - labelSlot, false);
+        }
+    }
+
+    // Preserve the shared baseline and digit height even for three-digit temperatures.
+    private void value(Canvas c, String digits, String suffix, float x, float y, float width, boolean center) {
+        float measured = number.measureText(digits);
+        float available = width - unit.measureText(suffix);
+        float used = Math.min(measured, available);
+        if (used <= 0) return;
+        if (center) x += (available - used) / 2;
+        c.save();
+        c.translate(x, y);
+        c.scale(used / measured, 1);
+        c.drawText(digits, 0, 0, number);
+        c.restore();
+        if (!suffix.isEmpty()) c.drawText(suffix, x + used, y - (suffix.equals("°") ? .22f * em : 0), unit);
     }
 
     private void arrow(Canvas c, float x, float em, boolean down) {

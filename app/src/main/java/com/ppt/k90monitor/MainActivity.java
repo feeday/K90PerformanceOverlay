@@ -77,7 +77,9 @@ public class MainActivity extends Activity {
         root.addView(title, new LinearLayout.LayoutParams(-1, -2));
 
         TextView desc = new TextView(this);
-        desc.setText("温度模式：第一行 F频率 / C CPU温度 / G GPU温度；第二行 B电池 / R背夹 / ↓下载 / ↑上传。无数据自动隐藏。\n\n全部模式：完整性能、温度、RAM、网速及 FTP 开关。\n\nCPU 压力测试：30秒至60分钟，关键结果优先显示，详细诊断可展开。");
+        desc.setText("温度模式显示 F 频率（GHz）、C CPU 温度、G GPU 温度、B 电池温度、R 背夹温度和实时网速。无数据自动隐藏。"
+                + "\n\n全部模式可查看完整性能、温度、RAM、网速及 FTP 开关。"
+                + "\n\nCPU 压力测试支持 30 秒至 60 分钟，关键结果优先显示，详细诊断可展开。");
         desc.setTextSize(15);
         desc.setTextColor(Color.DKGRAY);
         desc.setLineSpacing(0, 1.2f);
@@ -125,7 +127,7 @@ public class MainActivity extends Activity {
             }
 
             TextView dockNote = new TextView(this);
-            dockNote.setText("竖屏时镜头居中，横屏时数据排在镜头内侧。拖离可自由移动，拖回镜头附近可重新贴合。");
+            dockNote.setText("竖屏左侧上排 F、C，下排 B、G。右侧上排 ↓ 下载，下排 ↑ 上传。横屏时数据排在镜头内侧。拖离可自由移动，拖回镜头附近可重新贴合。");
             dockNote.setTextSize(13);
             dockNote.setTextColor(Color.DKGRAY);
             dockNote.setPadding(0, 0, 0, dp(4));
@@ -204,7 +206,7 @@ public class MainActivity extends Activity {
         root.addView(copyFtp, buttonLp());
 
         TextView note = new TextView(this);
-        note.setText("全部模式悬浮窗底部可直接点 FTP:开/关；温度模式最多两行，第二行网速单位 B/K/M/G 为每秒字节数（1024 进位），无数据自动隐藏。长按悬浮窗可关闭监控。");
+        note.setText("全部模式可在悬浮窗底部开关 FTP。温度模式最多两行，网速按 1024 进位，B/K/M/G 分别表示 B/s、KB/s、MB/s、GB/s。长按悬浮窗可关闭监控。");
         note.setTextSize(13);
         note.setTextColor(Color.GRAY);
         note.setPadding(0, dp(16), 0, dp(16));

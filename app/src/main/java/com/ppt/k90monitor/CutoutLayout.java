@@ -134,27 +134,46 @@ final class CutoutLayout {
         }
 
         boolean isRate() { return label.equals("↓") || label.equals("↑"); }
+
+        String speedUnit(boolean expanded) {
+            if (!expanded || unit.isEmpty()) return unit;
+            switch (unit) {
+                case "B": return "B/s";
+                case "K": return "KB/s";
+                case "M": return "MB/s";
+                case "G": return "GB/s";
+                default: return unit;
+            }
+        }
     }
 
-    /** Keep the original compact strings for free mode and accessibility. */
-    static final class Readout {
-        final Field[] upper, lower;
-        final String top, bottom;
-        final boolean splitByRow;
+    static final class Column {
+        final Field top, bottom;
 
-        Readout(String frequency, String cpu, String gpu, String battery, String cooler, String down, String up) {
-            upper = new Field[]{new Field("F", frequency, "GHz"), new Field("C", cpu, "°"),
-                    new Field("G", gpu, "°")};
-            lower = new Field[]{new Field("B", battery, "°"), new Field("R", cooler, "°"),
-                    Field.speed("↓", down), Field.speed("↑", up)};
-            top = compact(upper);
-            bottom = compact(lower);
-            boolean leftEmpty = frequency.isEmpty() && battery.isEmpty() && cooler.isEmpty();
-            boolean rightEmpty = cpu.isEmpty() && gpu.isEmpty() && down.isEmpty() && up.isEmpty();
-            splitByRow = (leftEmpty || rightEmpty) && !top.isEmpty() && !bottom.isEmpty();
+        Column(Field top, Field bottom) {
+            this.top = top;
+            this.bottom = bottom;
         }
 
-        private static String compact(Field[] row) {
+        boolean empty() { return top.value.isEmpty() && bottom.value.isEmpty(); }
+    }
+
+    /** Docked fields have stable columns. Free mode retains the original two strings. */
+    static final class Readout {
+        final Column frequencyBattery, chip, rates;
+        final Field cooler;
+        final String top, bottom;
+
+        Readout(String frequency, String cpu, String gpu, String battery, String cooler, String down, String up) {
+            frequencyBattery = new Column(new Field("F", frequency, "G"), new Field("B", battery, "°"));
+            chip = new Column(new Field("C", cpu, "°"), new Field("G", gpu, "°"));
+            rates = new Column(Field.speed("↓", down), Field.speed("↑", up));
+            this.cooler = new Field("R", cooler, "°");
+            top = compact(frequencyBattery.top, chip.top, chip.bottom);
+            bottom = compact(frequencyBattery.bottom, this.cooler, rates.top, rates.bottom);
+        }
+
+        private static String compact(Field... row) {
             StringBuilder out = new StringBuilder();
             for (Field field : row) {
                 if (field.value.isEmpty()) continue;
@@ -162,8 +181,7 @@ final class CutoutLayout {
                 out.append(field.label);
                 if (!field.isRate()) out.append(':');
                 out.append(field.value);
-                if (field.isRate()) out.append(field.unit);
-                else if (field.label.equals("F")) out.append('G');
+                if (field.isRate() || field.label.equals("F")) out.append(field.unit);
             }
             return out.toString();
         }
