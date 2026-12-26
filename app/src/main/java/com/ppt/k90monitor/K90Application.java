@@ -17,6 +17,7 @@ public class K90Application extends Application {
         super.onCreate();
         registerActivityLifecycleCallbacks(new ActivityLifecycleCallbacks() {
             @Override public void onActivityCreated(Activity activity, Bundle savedInstanceState) {
+                if (activity instanceof TalkActivity) return; // The voice dialog has a floating, inset window.
                 activity.getWindow().getDecorView().post(() -> {
                     try {
                         applySafeArea(activity);

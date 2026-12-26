@@ -29,6 +29,7 @@ import android.widget.Toast;
 public class MainActivity extends Activity {
     private TextView status;
     private TextView ftpStatus;
+    private Button micToggle;
     private LinearLayout panelOptions;
     private Button tempMode, fullMode, panelMode;
     private EditText ftpPort;
@@ -150,6 +151,37 @@ public class MainActivity extends Activity {
         Button stop = makeButton("停止悬浮监控");
         stop.setOnClickListener(v -> stopService(new Intent(this, OverlayMonitorService.class)));
         root.addView(stop, buttonLp());
+
+        root.addView(sectionTitle("悬浮话筒 · AI 语音助手"), new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout voiceRow = new LinearLayout(this);
+        Button voiceSettings = makeButton("语音与 API 设置");
+        voiceSettings.setTextSize(14);
+        voiceSettings.setOnClickListener(v -> startActivity(new Intent(this, VoiceSettingsActivity.class)));
+        voiceRow.addView(voiceSettings, weightedButton());
+        micToggle = makeButton("开启悬浮话筒");
+        micToggle.setTextSize(14);
+        micToggle.setOnClickListener(v -> {
+            if (MicOverlayService.running) {
+                stopService(new Intent(this, MicOverlayService.class));
+            } else if (!Settings.canDrawOverlays(this)) {
+                requestOverlayPermission();
+            } else if (!VoiceStore.configured(this)) {
+                startActivity(new Intent(this, VoiceSettingsActivity.class));
+            } else {
+                MicOverlayService.start(this);
+            }
+            micToggle.postDelayed(this::updateMicButton, 400);
+        });
+        voiceRow.addView(micToggle, weightedButton());
+        root.addView(voiceRow, new LinearLayout.LayoutParams(-1, -2));
+        TextView voiceHint = new TextView(this);
+        voiceHint.setText("话筒与性能监控独立。轻触开始对话，拖动定位，长按隐藏。仅在对话框内收音。");
+        voiceHint.setTextSize(13);
+        voiceHint.setTextColor(Color.DKGRAY);
+        root.addView(voiceHint, new LinearLayout.LayoutParams(-1, -2));
+        Button backup = makeButton("APK 导出备份");
+        backup.setOnClickListener(v -> startActivity(new Intent(this, BackupActivity.class)));
+        root.addView(backup, buttonLp());
 
         root.addView(sectionTitle("CPU 压力测试"), new LinearLayout.LayoutParams(-1, -2));
         Button stress = makeButton("进入 CPU 压力测试");
@@ -430,7 +462,17 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void updateMicButton() {
+        if (micToggle != null) micToggle.setText(MicOverlayService.running ? "关闭悬浮话筒" : "开启悬浮话筒");
+    }
+
+    @Override public void onWindowFocusChanged(boolean focus) {
+        super.onWindowFocusChanged(focus);
+        if (focus) updateMicButton();
+    }
+
     private void updateStatus() {
+        updateMicButton();
         if (status == null || bridge == null) return;
         RedMagicBridgeReader.State s = bridge.read();
         String rmState = (!s.fileExists || s.stale || s.fanRpm < 0) ? "无实时数据" : "实时数据 ✓";

@@ -1,0 +1,56 @@
+package com.ppt.k90monitor;
+
+import android.media.AudioFormat;
+import android.media.AudioRecord;
+import android.media.MediaRecorder;
+
+import java.io.ByteArrayOutputStream;
+import java.io.InterruptedIOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+
+import static com.ppt.k90monitor.SpeechAudio.SAMPLE_RATE;
+import static com.ppt.k90monitor.SpeechAudio.WINDOW;
+
+/** Short in-memory recording, created only by a visible, permission-checked dialog. */
+final class MicCapture {
+    private volatile boolean finish, cancelled;
+    void finish() { finish = true; }
+    void cancel() { cancelled = true; }
+
+    @android.annotation.SuppressLint("MissingPermission")
+    byte[] record() throws Exception {
+        if (cancelled) throw new InterruptedIOException();
+        int channel = AudioFormat.CHANNEL_IN_MONO, encoding = AudioFormat.ENCODING_PCM_16BIT;
+        int min = AudioRecord.getMinBufferSize(SAMPLE_RATE, channel, encoding);
+        if (min <= 0) throw new VoiceApi.Failure("设备不支持 16 kHz 录音，请改用系统识别。");
+        AudioRecord mic = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, SAMPLE_RATE,
+                channel, encoding, Math.max(min * 2, WINDOW * 8));
+        try {
+            if (cancelled) throw new InterruptedIOException();
+            if (mic.getState() != AudioRecord.STATE_INITIALIZED) throw new VoiceApi.Failure("无法初始化麦克风。");
+            mic.startRecording();
+            if (mic.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING)
+                throw new VoiceApi.Failure("麦克风不可用，请检查占用和录音权限。");
+            ByteArrayOutputStream data = new ByteArrayOutputStream();
+            short[] samples = new short[WINDOW];
+            ByteBuffer bytes = ByteBuffer.allocate(WINDOW * 2).order(ByteOrder.LITTLE_ENDIAN);
+            SpeechAudio detector = new SpeechAudio();
+            while (!finish && !cancelled && !Thread.currentThread().isInterrupted()) {
+                int n = mic.read(samples, 0, WINDOW, AudioRecord.READ_BLOCKING);
+                if (n <= 0) throw new VoiceApi.Failure("录音中断，请检查麦克风。");
+                bytes.clear();
+                for (int i = 0; i < n; i++) bytes.putShort(samples[i]);
+                data.write(bytes.array(), 0, n * 2);
+                if (detector.feed(samples, n)) break;
+            }
+            if (cancelled || Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
+            if (data.size() < SAMPLE_RATE / 3 || (!finish && !detector.heard()))
+                throw new VoiceApi.Failure("没有听清，请靠近话筒重试。也可手动点「说完了」。");
+            return SpeechAudio.wav(data.toByteArray(), SAMPLE_RATE);
+        } finally {
+            try { if (mic.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) mic.stop(); }
+            finally { mic.release(); }
+        }
+    }
+}

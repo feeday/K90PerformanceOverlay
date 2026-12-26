@@ -64,9 +64,22 @@ jobs:
         with:
           gradle-version: "8.13"
 
-      - name: Clean and build APK
+      - name: Verify counters, cutout layouts, voice detection and backups
         shell: bash
-        run: gradle --no-daemon --stacktrace clean assembleDebug
+        run: |
+          src=app/src/main/java/com/ppt/k90monitor
+          classes="$RUNNER_TEMP/k90-tests"
+          javac -encoding UTF-8 -d "$classes" "$src"/{PanelCounters,PanelRoot,CutoutLayout,ApkArchive,SpeechAudio}.java tests/{PanelTest,CutoutLayoutTest,BackupSpeechTest}.java
+          java -cp "$classes" com.ppt.k90monitor.PanelTest
+          java -cp "$classes" com.ppt.k90monitor.PanelTest --script | sh -n
+          java -cp "$classes" com.ppt.k90monitor.CutoutLayoutTest
+          java -cp "$classes" com.ppt.k90monitor.BackupSpeechTest
+
+      - name: Run mocked voice API tests and build APK
+        shell: bash
+        run: |
+          gradle --no-daemon --stacktrace clean testDebugUnitTest assembleDebug
+          grep -h '<testsuite ' app/build/test-results/testDebugUnitTest/TEST-*.xml
 
       - name: Prepare artifact and build info
         shell: bash
