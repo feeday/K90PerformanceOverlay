@@ -38,6 +38,14 @@ public class OverlayMonitorService extends Service {
     public static final String MODE_TEMP = "temperature";
     public static final String MODE_FULL = "full";
 
+    static final String MODE_PANEL = "dashboard";
+    static final String KEY_ROOT = "dashboard_su";
+    static final String KEY_ZOOM = "dashboard_zoom";
+
+    static String modeName(String mode) {
+        return MODE_PANEL.equals(mode) ? "融合仪表" : MODE_TEMP.equals(mode) ? "温度模式" : "全部模式";
+    }
+
     private static final int NOTIFICATION_ID = 9001;
     private static final String CHANNEL_ID = "k90_monitor";
 
@@ -60,6 +68,33 @@ public class OverlayMonitorService extends Service {
     private CutoutLayout.Readout compact;
     private boolean detached, draggingOut, dockFailed;
 
+    private final PanelRoot panelRoot = new PanelRoot(SystemClock::elapsedRealtime);
+    private final PanelReader panelReader = new PanelReader();
+    private PanelView panel;
+    private PanelReader.Frame panelFrame;
+    private RedMagicBridgeReader.State panelCooler;
+    private NetworkDisplayReader.State panelNet;
+    private String panelAccess;
+    private boolean folded, panelDragging;
+    private int oldFreeX, oldFreeY, panelWidth, panelHeight, revision;
+    private final SharedPreferences.OnSharedPreferenceChangeListener modeListener = (settings, key) -> {
+        if (destroyed) return;
+        if (KEY_ROOT.equals(key) || KEY_MODE.equals(key)) {
+            revision++;
+            configurePanelRoot();
+        }
+        if (KEY_ZOOM.equals(key) && panelFrame != null) fitPanel();
+    };
+
+    private boolean interactive() {
+        android.os.PowerManager pm = getSystemService(android.os.PowerManager.class);
+        return pm == null || pm.isInteractive();
+    }
+
+    private void configurePanelRoot() {
+        panelRoot.configure(MODE_PANEL.equals(displayMode(prefs)) && interactive(), prefs.getBoolean(KEY_ROOT, false));
+    }
+
     static String displayMode(SharedPreferences prefs) {
         return prefs.getString(KEY_MODE, IS_K90 ? MODE_TEMP : MODE_FULL);
     }
@@ -77,14 +112,33 @@ public class OverlayMonitorService extends Service {
     private final Runnable tick = new Runnable() {
         @Override public void run() {
             if (destroyed) return;
+            final int request = revision;
+            boolean dashboard = MODE_PANEL.equals(displayMode(prefs));
+            if (dashboard) {
+                boolean awake = interactive();
+                panelRoot.configure(awake, prefs.getBoolean(KEY_ROOT, false));
+                if (!awake) {
+                    handler.postDelayed(tick, 1500);
+                    return;
+                }
+            }
             sampler.execute(() -> {
                 try {
-                    MetricReader.Snapshot s = reader.read();
+                    long now = SystemClock.elapsedRealtime();
+                    PanelRoot.Sample extra = dashboard ? panelRoot.current(now) : null;
+                    String access = dashboard ? panelRoot.status(now) : "";
+                    PanelReader.Frame frame = dashboard ? panelReader.read(reader, extra) : null;
+                    MetricReader.Snapshot s = frame != null ? frame.metrics : reader.read();
                     RedMagicBridgeReader.State r = redMagic.read();
                     NetworkDisplayReader.State n = netDisplay.read();
                     handler.post(() -> {
                         if (destroyed) return;
-                        updateMetrics(s, r, n);
+                        if (revision != request) {
+                            handler.post(tick);
+                            return;
+                        }
+                        if (frame == null) updateMetrics(s, r, n);
+                        else showPanel(frame, access, r, n);
                         handler.postDelayed(tick, 1000);
                     });
                 } catch (Exception e) {
@@ -108,6 +162,8 @@ public class OverlayMonitorService extends Service {
             return;
         }
         showOverlay();
+        prefs.registerOnSharedPreferenceChangeListener(modeListener);
+        configurePanelRoot();
         handler.post(tick);
     }
 
@@ -131,6 +187,8 @@ public class OverlayMonitorService extends Service {
         bg.setStroke(dp(1), 0x55FFFFFF);
         box.setBackground(bg);
 
+        panel = new PanelView(this);
+        box.addView(panel, new LinearLayout.LayoutParams(-2, -2));
         text = new TextView(this);
         text.setText("正在读取…");
         text.setTextColor(Color.WHITE);
@@ -182,6 +240,11 @@ public class OverlayMonitorService extends Service {
         lp.y = dp(90);
 
         box.setOnTouchListener(new DragTouchListener());
+        box.setOnClickListener(v -> {
+            if (panelFrame == null) return;
+            folded = !folded;
+            fitPanel();
+        });
         box.setOnLongClickListener(v -> { stopSelf(); return true; });
         overlay = box;
         if (MODE_TEMP.equals(displayMode(prefs)) && dockEnabled(prefs)) box.setVisibility(View.GONE);
@@ -191,6 +254,7 @@ public class OverlayMonitorService extends Service {
 
     private void updateMetrics(MetricReader.Snapshot s, RedMagicBridgeReader.State r, NetworkDisplayReader.State n) {
         if (text == null) return;
+        if (panelFrame != null) leavePanel();
         String mode = displayMode(prefs);
         boolean hasLiveRedMagic = r.fileExists && !r.stale && r.fanRpm >= 0;
 
@@ -234,6 +298,104 @@ public class OverlayMonitorService extends Service {
                     .append("\nPWR ").append(RedMagicBridgeReader.formatPower(r.powerW));
         }
         text.setText(out.toString());
+    }
+
+    private void showPanel(PanelReader.Frame frame, String access, RedMagicBridgeReader.State cooler,
+                           NetworkDisplayReader.State network) {
+        if (compact != null) {
+            compact = null;
+            resetDock();
+        }
+        if (panelFrame == null) {
+            oldFreeX = lp.x;
+            oldFreeY = lp.y;
+            lp.flags &= ~WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS;
+            ((GradientDrawable) overlay.getBackground()).setColor(0xed101b29);
+            overlay.setPadding(0, 0, 0, 0);
+            overlay.setVisibility(View.VISIBLE);
+            text.setVisibility(View.GONE);
+            panel.setVisibility(View.VISIBLE);
+            footer.setPadding(dp(10), 0, dp(4), dp(3));
+            ftpInfo.setPadding(dp(10), dp(3), dp(4), dp(2));
+            close.setText("轻触仪表收起 · 长按关闭");
+        }
+        panelFrame = frame;
+        panelAccess = access;
+        panelNet = network;
+        panelCooler = cooler.fileExists && !cooler.stale && cooler.fanRpm >= 0 ? cooler : null;
+        updateFtpUi();
+        fitPanel();
+    }
+
+    private void leavePanel() {
+        panelFrame = null;
+        panelCooler = null;
+        panelNet = null;
+        panelDragging = folded = false;
+        lp.flags |= WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS;
+        lp.x = oldFreeX;
+        lp.y = oldFreeY;
+        ((GradientDrawable) overlay.getBackground()).setColor(0xD91B1B1B);
+        panel.setVisibility(View.GONE);
+        text.setVisibility(View.VISIBLE);
+        footer.setPadding(0, dp(4), 0, 0);
+        ftpInfo.setPadding(0, dp(5), 0, 0);
+        ftpInfo.setMaxWidth(Integer.MAX_VALUE);
+        close.setText("长按关闭");
+        updateWindow();
+    }
+
+    private void fitPanel() {
+        if (destroyed || panelFrame == null) return;
+        panelWidth = getResources().getDisplayMetrics().widthPixels;
+        panelHeight = getResources().getDisplayMetrics().heightPixels;
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                android.view.WindowMetrics metrics = windowManager.getCurrentWindowMetrics();
+                android.graphics.Insets safe = metrics.getWindowInsets().getInsetsIgnoringVisibility(
+                        android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.displayCutout());
+                panelWidth = metrics.getBounds().width() - safe.left - safe.right;
+                panelHeight = metrics.getBounds().height() - safe.top - safe.bottom;
+            } catch (RuntimeException ignored) { }
+        }
+        footer.setVisibility(folded ? View.GONE : View.VISIBLE);
+        ftpInfo.setVisibility(!folded && FtpServerService.isRunning() ? View.VISIBLE : View.GONE);
+        int zoom = prefs.getInt(KEY_ZOOM, 90);
+        int width = Math.max(1, Math.min(panelWidth - dp(6), dp(232) * zoom / 100));
+        ftpInfo.setMaxWidth(width);
+        int atMost = View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.AT_MOST);
+        int height = panelHeight - dp(6);
+        for (View part : new View[]{footer, ftpInfo}) {
+            if (part.getVisibility() == View.GONE) continue;
+            part.measure(atMost, View.MeasureSpec.UNSPECIFIED);
+            height -= part.getMeasuredHeight();
+        }
+        panel.update(panelFrame, panelCooler, panelNet, panelAccess, folded, zoom, width, Math.max(1, height));
+        overlay.measure(atMost, View.MeasureSpec.UNSPECIFIED);
+        if (!panelDragging) {
+            String key = panelPositionKey();
+            lp.x = Math.round(prefs.getFloat(key + "x", .96f) * (panelWidth - overlay.getMeasuredWidth()));
+            lp.y = Math.round(prefs.getFloat(key + "y", .16f) * (panelHeight - overlay.getMeasuredHeight()));
+        }
+        clampPanel();
+        updateWindow();
+    }
+
+    private String panelPositionKey() { return panelWidth > panelHeight ? "panel_land_" : "panel_port_"; }
+
+    private void savePanelPosition() {
+        String key = panelPositionKey();
+        prefs.edit().putFloat(key + "x", lp.x / (float) Math.max(1, panelWidth - overlay.getMeasuredWidth()))
+                .putFloat(key + "y", lp.y / (float) Math.max(1, panelHeight - overlay.getMeasuredHeight())).apply();
+    }
+
+    private void clampPanel() {
+        lp.x = Math.max(0, Math.min(lp.x, panelWidth - overlay.getMeasuredWidth()));
+        lp.y = Math.max(0, Math.min(lp.y, panelHeight - overlay.getMeasuredHeight()));
+    }
+
+    private void updateWindow() {
+        try { windowManager.updateViewLayout(overlay, lp); } catch (RuntimeException ignored) { }
     }
 
     private void toggleFtp() {
@@ -281,7 +443,7 @@ public class OverlayMonitorService extends Service {
                 String addr = "ftp://" + FtpServerService.getLanIp() + ":" + port;
                 ftpInfo.setText(addr + "\n连接 " + FtpServerService.getActiveConnections()
                         + "  ↓" + speed(ftpDownBps) + "  ↑" + speed(ftpUpBps));
-                ftpInfo.setVisibility(View.VISIBLE);
+                ftpInfo.setVisibility(panelFrame != null && folded ? View.GONE : View.VISIBLE);
             }
         } else {
             ftpToggle.setText("FTP:关");
@@ -322,6 +484,10 @@ public class OverlayMonitorService extends Service {
 
     @Override public void onConfigurationChanged(Configuration config) {
         super.onConfigurationChanged(config);
+        if (panelFrame != null) {
+            panelDragging = false;
+            fitPanel();
+        }
         if (dock != null) {
             dock.refresh();
             renderCompact();
@@ -431,7 +597,7 @@ public class OverlayMonitorService extends Service {
         PendingIntent stopPi = PendingIntent.getService(this, 2, stop, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         Notification.Builder b = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(this, CHANNEL_ID) : new Notification.Builder(this);
         return b.setContentTitle("K90 性能悬浮监控")
-                .setContentText("支持温度模式 / 全部模式 / 悬浮 FTP 开关")
+                .setContentText("温度模式 / 全部模式 / 融合仪表")
                 .setSmallIcon(android.R.drawable.stat_notify_sync)
                 .setContentIntent(content)
                 .setOngoing(true)
@@ -441,6 +607,8 @@ public class OverlayMonitorService extends Service {
 
     @Override public void onDestroy() {
         destroyed = true;
+        prefs.unregisterOnSharedPreferenceChangeListener(modeListener);
+        panelRoot.close();
         resetDock();
         sampler.shutdownNow();
         handler.removeCallbacksAndMessages(null);
@@ -481,10 +649,19 @@ public class OverlayMonitorService extends Service {
                     moved = true;
                     lp.x = downX + Math.round(dx); lp.y = downY + Math.round(dy);
                     if (compact != null) clampFreePosition(screenWidthPx());
-                    try { windowManager.updateViewLayout(overlay, lp); } catch (Throwable ignored) { }
+                    if (panelFrame != null) {
+                        panelDragging = true;
+                        clampPanel();
+                    }
+                    updateWindow();
                     return true;
                 case MotionEvent.ACTION_UP:
                     if (!moved && e.getEventTime() - e.getDownTime() >= 650) stopSelf();
+                    else if (!moved && panelFrame != null && v == overlay) v.performClick();
+                    if (panelDragging) {
+                        panelDragging = false;
+                        savePanelPosition();
+                    }
                     if (moved && dock != null) {
                         draggingOut = false;
                         detached = !dock.near(e.getRawX(), e.getRawY(), dp(10));
@@ -492,6 +669,7 @@ public class OverlayMonitorService extends Service {
                     }
                     return true;
                 case MotionEvent.ACTION_CANCEL:
+                    panelDragging = false;
                     if (draggingOut) {
                         draggingOut = false;
                         renderCompact();

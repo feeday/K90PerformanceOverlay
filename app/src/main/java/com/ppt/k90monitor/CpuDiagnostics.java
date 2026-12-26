@@ -111,7 +111,13 @@ final class CpuDiagnostics {
             for(int id:members){ids.add(id);policies.put(id,p);}
         }
     }
-    synchronized Reading sample(boolean detail,RootData root) {
+    Reading sample(boolean detail,RootData root) {
+        return sample(detail,false,root);
+    }
+    Reading samplePanel(RootData root) {
+        return sample(false,true,root);
+    }
+    private synchronized Reading sample(boolean detail,boolean panel,RootData root) {
         if(root!=null&&SystemClock.elapsedRealtime()-root.at>3500)root=null;
         topology(root);
         Reading r=new Reading(); if(root!=null)r.rootState=root.state;
@@ -150,10 +156,15 @@ final class CpuDiagnostics {
             }
             r.cores.add(c);
         }
-        if(detail){
+        if(detail||panel){
             Set<String> zones=new TreeSet<>(Comparator.comparingInt(p->Integer.parseInt(p.substring(p.lastIndexOf("thermal_zone")+12))));collect(zones,TH,ZONE,root);
             for(String p:zones){
-                String t=value(p+"/type",root),raw=read(p+"/temp");
+                String t=value(p+"/type",root);
+                if(panel){
+                    String name=t.toLowerCase(Locale.ROOT);
+                    if(!cpuZone(name)&&!name.contains("gpu")&&!name.contains("ddr")&&!name.contains("dram"))continue;
+                }
+                String raw=read(p+"/temp");
                 String access="APP";
                 if(raw.isEmpty()&&root!=null){raw=root.values.getOrDefault(p+"/temp","");access="ROOT(慢采样)";}
                 r.zones.add(new Zone(p,t,raw,raw.isEmpty()?"不可读":access));
@@ -161,7 +172,7 @@ final class CpuDiagnostics {
         }
         return r;
     }
-    // Only fixed, read-only commands. Root is opt-in and never requested by overlay.
+    // Only fixed, read-only commands. The stress test and dashboard have independent opt-ins.
     private static final String SCRIPT="id -u; "
         +"for f in "+CPU+"/present "+CPU+"/online "+CPU+"/cpu[0-9]*/online; do "
         +"[ -r \"$f\" ] && printf '%s|%s\\n' \"$f\" \"$(cat \"$f\" 2>/dev/null)\"; done; "

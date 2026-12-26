@@ -29,6 +29,8 @@ import android.widget.Toast;
 public class MainActivity extends Activity {
     private TextView status;
     private TextView ftpStatus;
+    private LinearLayout panelOptions;
+    private Button tempMode, fullMode, panelMode;
     private EditText ftpPort;
     private EditText ftpUser;
     private EditText ftpPass;
@@ -77,9 +79,7 @@ public class MainActivity extends Activity {
         root.addView(title, new LinearLayout.LayoutParams(-1, -2));
 
         TextView desc = new TextView(this);
-        desc.setText("温度模式显示 CPU 频率（GHz）、C CPU 温度、G GPU 温度、B 电池温度、R 背夹温度和实时网速。无数据自动隐藏。"
-                + "\n\n全部模式可查看完整性能、温度、RAM、网速及 FTP 开关。"
-                + "\n\nCPU 压力测试支持 30 秒至 60 分钟，关键结果优先显示，详细诊断可展开。");
+        desc.setText("温度模式可贴合挖孔，全部模式提供文字小窗。融合仪表合并四环、逐核频率与负载、温度、网速和 FTP。三种模式均可免 Root 使用。");
         desc.setTextSize(15);
         desc.setTextColor(Color.DKGRAY);
         desc.setLineSpacing(0, 1.2f);
@@ -99,13 +99,22 @@ public class MainActivity extends Activity {
         root.addView(sectionTitle("2. 选择显示模式"), new LinearLayout.LayoutParams(-1, -2));
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        Button tempMode = makeButton("温度模式");
+        tempMode = makeButton("温度模式");
         tempMode.setOnClickListener(v -> setMode(OverlayMonitorService.MODE_TEMP));
         row.addView(tempMode, weightedButton());
-        Button fullMode = makeButton("全部模式");
+        fullMode = makeButton("全部模式");
         fullMode.setOnClickListener(v -> setMode(OverlayMonitorService.MODE_FULL));
         row.addView(fullMode, weightedButton());
+        panelMode = makeButton("融合仪表");
+        panelMode.setOnClickListener(v -> setMode(OverlayMonitorService.MODE_PANEL));
+        row.addView(panelMode, weightedButton());
+        for (Button b : new Button[]{tempMode, fullMode, panelMode}) {
+            b.setPadding(dp(2), 0, dp(2), 0);
+            b.setTextSize(14);
+        }
         root.addView(row, new LinearLayout.LayoutParams(-1, -2));
+        panelOptions = panelOptions();
+        root.addView(panelOptions, new LinearLayout.LayoutParams(-1, -2));
 
         if (Build.VERSION.SDK_INT >= 30) {
             CheckBox dock = new CheckBox(this);
@@ -206,12 +215,52 @@ public class MainActivity extends Activity {
         root.addView(copyFtp, buttonLp());
 
         TextView note = new TextView(this);
-        note.setText("全部模式可在悬浮窗底部开关 FTP。温度模式最多两行，网速按 1024 进位，B/K/M/G 分别表示 B/s、KB/s、MB/s、GB/s。长按悬浮窗可关闭监控。");
+        note.setText("全部模式和展开的融合仪表可在悬浮窗底部开关 FTP。温度模式最多两行，网速按 1024 进位，B/K/M/G 分别表示 B/s、KB/s、MB/s、GB/s。长按悬浮窗可关闭监控。");
         note.setTextSize(13);
         note.setTextColor(Color.GRAY);
         note.setPadding(0, dp(16), 0, dp(16));
         root.addView(note, new LinearLayout.LayoutParams(-1, -2));
         return scroll;
+    }
+
+    private LinearLayout panelOptions() {
+        LinearLayout options = new LinearLayout(this);
+        options.setOrientation(LinearLayout.VERTICAL);
+        options.setPadding(dp(8), dp(4), dp(8), dp(8));
+        options.setBackgroundColor(0xffedf5f8);
+        CheckBox su = new CheckBox(this);
+        su.setText("可选 Root 增强（仅融合仪表）");
+        su.setTextColor(0xff16344b);
+        su.setChecked(prefs.getBoolean(OverlayMonitorService.KEY_ROOT, false));
+        su.setOnCheckedChangeListener((v, checked) ->
+                prefs.edit().putBoolean(OverlayMonitorService.KEY_ROOT, checked).apply());
+        options.addView(su, new LinearLayout.LayoutParams(-1, -2));
+
+        TextView hint = new TextView(this);
+        hint.setText("默认免 Root。开启后由 su 只读补充硬件节点、前台图层帧时间和可用的指令计数。拒绝或超时会回退，重新勾选可重试。\n"
+                + "轻触仪表收起或展开，拖动定位，长按松开关闭。— 表示暂时不可读。电池功率正值为充电，负值为放电。");
+        hint.setTextSize(13);
+        hint.setTextColor(0xff455d70);
+        hint.setPadding(dp(6), dp(3), dp(6), dp(6));
+        options.addView(hint, new LinearLayout.LayoutParams(-1, -2));
+
+        Button size = makeButton("仪表大小  " + prefs.getInt(OverlayMonitorService.KEY_ZOOM, 90) + "%");
+        size.setTextSize(14);
+        size.setOnClickListener(v -> {
+            int[] levels = {70, 80, 90, 100, 115, 130};
+            String[] labels = {"70%", "80%", "90%（默认）", "100%", "115%", "130%"};
+            int selected = 2;
+            for (int i = 0; i < levels.length; i++)
+                if (levels[i] == prefs.getInt(OverlayMonitorService.KEY_ZOOM, 90)) selected = i;
+            new AlertDialog.Builder(this).setTitle("仪表大小")
+                    .setSingleChoiceItems(labels, selected, (dialog, i) -> {
+                        prefs.edit().putInt(OverlayMonitorService.KEY_ZOOM, levels[i]).apply();
+                        size.setText("仪表大小  " + levels[i] + "%");
+                        dialog.dismiss();
+                    }).setNegativeButton("取消", null).show();
+        });
+        options.addView(size, new LinearLayout.LayoutParams(-1, -2));
+        return options;
     }
 
     private void showCameraTrim() {
@@ -275,7 +324,7 @@ public class MainActivity extends Activity {
 
     private void setMode(String mode) {
         prefs.edit().putString(OverlayMonitorService.KEY_MODE, mode).apply();
-        Toast.makeText(this, OverlayMonitorService.MODE_TEMP.equals(mode) ? "已切换：温度模式" : "已切换：全部模式", Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, "已切换至" + OverlayMonitorService.modeName(mode), Toast.LENGTH_SHORT).show();
         updateStatus();
     }
 
@@ -386,8 +435,17 @@ public class MainActivity extends Activity {
         RedMagicBridgeReader.State s = bridge.read();
         String rmState = (!s.fileExists || s.stale || s.fanRpm < 0) ? "无实时数据" : "实时数据 ✓";
         String mode = OverlayMonitorService.displayMode(prefs);
+        boolean dashboard = OverlayMonitorService.MODE_PANEL.equals(mode);
+        panelOptions.setVisibility(dashboard ? View.VISIBLE : View.GONE);
+        Button selected = dashboard ? panelMode : OverlayMonitorService.MODE_TEMP.equals(mode) ? tempMode : fullMode;
+        for (Button b : new Button[]{tempMode, fullMode, panelMode}) {
+            b.setSelected(b == selected);
+            b.setTextColor(b == selected ? Color.WHITE : 0xff27465b);
+            b.setBackgroundTintList(android.content.res.ColorStateList.valueOf(
+                    b == selected ? 0xff135f66 : 0xffe5eef3));
+        }
         status.setText("悬浮窗权限：" + (Settings.canDrawOverlays(this) ? "已开启 ✓" : "未开启 ✗") +
-                "\n显示模式：" + (OverlayMonitorService.MODE_TEMP.equals(mode) ? "温度模式" : "全部模式") +
+                "\n显示模式：" + OverlayMonitorService.modeName(mode) +
                 "\nCPU 压力测试：已集成 ✓" +
                 "\nFTP：" + (FtpServerService.isRunning() ? "运行中 ✓" : "未启动") +
                 "\n红魔扩展：" + rmState);

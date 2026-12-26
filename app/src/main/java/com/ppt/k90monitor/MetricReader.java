@@ -55,6 +55,30 @@ public class MetricReader {
         return s;
     }
 
+    // The dashboard collects CPU and thermal data together in PanelReader.
+    // Avoid rescanning all thermal zones for each of the three temperature labels.
+    Snapshot readPanelBase() {
+        Snapshot s = new Snapshot();
+        readMemory(s);
+        s.gpuUsage = readGpuUsage();
+        s.gpuFreqMHz = readGpuFreqMHz();
+        try {
+            Intent i = context.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            if (i != null) {
+                int level = i.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+                int scale = i.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
+                if (level >= 0 && scale > 0 && level <= scale) s.batteryLevel = level * 100f / scale;
+                int tenth = i.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Integer.MIN_VALUE);
+                if (tenth != Integer.MIN_VALUE) s.batteryTempC = tenth / 10f;
+                int mv = i.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1);
+                if (mv >= 2000 && mv <= 12000) s.volts = mv / 1000f;
+            }
+            BatteryManager manager = context.getSystemService(BatteryManager.class);
+            if (manager != null) s.microamps = manager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW);
+        } catch (RuntimeException ignored) { }
+        return s;
+    }
+
     // CPU usage fallback order:
     // 1) /proc/stat delta
     // 2) per-core cpuidle cumulative time delta
@@ -156,7 +180,7 @@ public class MetricReader {
         }
     }
 
-    private float readCpuUsageFromTop() {
+    float readCpuUsageFromTop() {
         String[][] commands = {
                 {"top", "-b", "-n", "1", "-m", "1"},
                 {"top", "-n", "1", "-m", "1"}
@@ -301,15 +325,7 @@ public class MetricReader {
     private float readGpuBusyPair(String path) {
         String s = readFirstLine(path);
         if (s == null) return Float.NaN;
-        try {
-            String[] p = s.trim().split("\\s+");
-            if (p.length < 2) return Float.NaN;
-            long busy = Long.parseLong(p[0]);
-            long total = Long.parseLong(p[1]);
-            return calculateGpuBusy(busy, total);
-        } catch (Throwable ignored) {
-            return Float.NaN;
-        }
+        return PanelCounters.gpuPair(s);
     }
 
     private float readGpuBusyTimes(String busyPath, String totalPath) {
@@ -334,7 +350,7 @@ public class MetricReader {
         return result;
     }
 
-    private float normalizeFrequencyMHz(long raw, String path) {
+    static float normalizeFrequencyMHz(long raw, String path) {
         if (raw == Long.MIN_VALUE || raw <= 0) return Float.NaN;
         String low = path.toLowerCase(Locale.US);
         if (low.contains("clock_mhz")) return raw;
@@ -441,5 +457,7 @@ public class MetricReader {
         public long memAvailBytes;
         public long memUsedBytes;
         public float batteryTempC = Float.NaN;
+        float batteryLevel = Float.NaN, volts = Float.NaN;
+        long microamps = Integer.MIN_VALUE;
     }
 }
