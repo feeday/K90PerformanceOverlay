@@ -122,7 +122,7 @@ public class FloatingVoiceTest {
         assertEquals(1, java.util.Collections.frequency(states, VoiceSession.State.LISTENING));
     }
 
-    @Test public void systemErrorDoesNotStartAnActivityOrSendAQuestion() {
+    private SpeechRecognizer beginSystemRecognition() {
         profile.asr = VoiceProfile.SYSTEM;
         ShadowSpeechRecognizer.setIsOnDeviceRecognitionAvailable(false);
         android.content.pm.ResolveInfo info = new android.content.pm.ResolveInfo();
@@ -136,6 +136,23 @@ public class FloatingVoiceTest {
         shadowOf(Looper.getMainLooper()).idle();
         SpeechRecognizer recognizer = ShadowSpeechRecognizer.getLatestSpeechRecognizer();
         assertNotNull(last, recognizer);
+        return recognizer;
+    }
+
+    @Test public void errorTextAsRecognitionResultNeverReachesChat() {
+        SpeechRecognizer recognizer = beginSystemRecognition();
+        Bundle result = new Bundle();
+        result.putStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION,
+                new ArrayList<>(Arrays.asList("语音识别失败")));
+        shadowOf(recognizer).triggerOnResults(result);
+        shadowOf(Looper.getMainLooper()).idle();
+        assertEquals(VoiceSession.State.ERROR, states.get(states.size() - 1));
+        assertTrue(paths.isEmpty());
+        assertTrue(shadowOf(recognizer).isDestroyed());
+    }
+
+    @Test public void systemErrorDoesNotStartAnActivityOrSendAQuestion() {
+        SpeechRecognizer recognizer = beginSystemRecognition();
         shadowOf(recognizer).triggerOnError(SpeechRecognizer.ERROR_CLIENT);
         assertTrue(last, last.contains("5"));
         assertTrue(shadowOf(recognizer).isDestroyed());

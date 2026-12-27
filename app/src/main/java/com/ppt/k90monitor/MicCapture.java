@@ -19,19 +19,36 @@ final class MicCapture {
     void cancel() { cancelled = true; }
 
     @android.annotation.SuppressLint("MissingPermission")
+    private AudioRecord open(int channel, int encoding, int size) throws VoiceApi.Failure {
+        for (int source : new int[]{MediaRecorder.AudioSource.VOICE_RECOGNITION, MediaRecorder.AudioSource.MIC}) {
+            if (cancelled || finish) break;
+            AudioRecord candidate = null;
+            boolean started = false;
+            try {
+                candidate = new AudioRecord(source, SAMPLE_RATE, channel, encoding, size);
+                if (candidate.getState() != AudioRecord.STATE_INITIALIZED || cancelled || finish) continue;
+                candidate.startRecording();
+                started = candidate.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING;
+                if (started) return candidate;
+            } catch (SecurityException denied) {
+                throw new VoiceApi.Failure("系统拒绝收音，请检查麦克风与录音权限。");
+            } catch (RuntimeException unavailable) {
+                // Some vendor audio stacks do not support the voice-recognition capture preset.
+            } finally {
+                if (!started && candidate != null) candidate.release();
+            }
+        }
+        throw new VoiceApi.Failure("话筒未启动，请检查麦克风权限和占用。");
+    }
+
     byte[] record() throws Exception {
         if (cancelled) throw new InterruptedIOException();
         int channel = AudioFormat.CHANNEL_IN_MONO, encoding = AudioFormat.ENCODING_PCM_16BIT;
         int min = AudioRecord.getMinBufferSize(SAMPLE_RATE, channel, encoding);
         if (min <= 0) throw new VoiceApi.Failure("设备不支持 16 kHz 录音，请改用系统识别。");
-        AudioRecord mic = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, SAMPLE_RATE,
-                channel, encoding, Math.max(min * 2, WINDOW * 8));
+        AudioRecord mic = open(channel, encoding, Math.max(min * 2, WINDOW * 8));
         try {
             if (cancelled) throw new InterruptedIOException();
-            if (mic.getState() != AudioRecord.STATE_INITIALIZED) throw new VoiceApi.Failure("无法初始化麦克风。");
-            mic.startRecording();
-            if (mic.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING)
-                throw new VoiceApi.Failure("麦克风不可用，请检查占用和录音权限。");
             ByteArrayOutputStream data = new ByteArrayOutputStream();
             short[] samples = new short[WINDOW];
             ByteBuffer bytes = ByteBuffer.allocate(WINDOW * 2).order(ByteOrder.LITTLE_ENDIAN);

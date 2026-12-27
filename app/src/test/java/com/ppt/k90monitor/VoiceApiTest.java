@@ -204,8 +204,10 @@ public class VoiceApiTest {
     @Test public void chunkBreaksDoNotSplitEmojiOrLoseWords() {
         String question = "甲".repeat(599) + "😀" + "乙";
         int cut = VoiceInput.chunk(question);
-        assertEquals(599, cut);
-        assertEquals("😀乙", question.substring(cut));
+        // The emoji is code point 600 and occupies two UTF-16 code units.
+        assertEquals(600, question.codePointCount(0, cut));
+        assertTrue(question.substring(0, cut).endsWith("😀"));
+        assertEquals("乙", question.substring(cut));
         assertEquals(401, VoiceInput.chunk("请".repeat(400) + "。" + "答".repeat(250)));
         assertEquals(3, VoiceInput.chunk("你好。"));
     }
