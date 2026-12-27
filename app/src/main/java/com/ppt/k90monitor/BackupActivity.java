@@ -1,8 +1,7 @@
 package com.ppt.k90monitor;
 
 import android.content.Intent;
-import android.content.pm.ApplicationInfo;
-import android.content.pm.PackageInfo;
+import android.provider.Settings;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.SystemClock;
@@ -33,12 +32,15 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public final class BackupActivity extends UiKit {
-    private static final int SAVE = 90;
+    private static final int SAVE = 90, PICK = 91, PERMISSIONS = 92;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final List<ApkArchive.App> apps = new ArrayList<>(), filtered = new ArrayList<>();
     private final Set<String> selected = new LinkedHashSet<>();
     private ArrayList<String> pending;
-    private Button self, export, clear;
+    private Button self, export, clear, refresh, pick, exact, permissions;
+    private AppCatalog catalog;
+    private TextView coverage;
+    private boolean reading;
     private EditText search;
     private TextView status;
     private ProgressBar progress;
@@ -53,15 +55,37 @@ public final class BackupActivity extends UiKit {
         if (saved != null) pending = saved.getStringArrayList("pending");
         LinearLayout root = column();
         setContentView(root);
-        text(root, "APK 导出备份", 22);
-        text(root, "单个应用导出 APK，分包应用导出含全部安装包的 APKS，多选导出 ZIP。仅备份安装文件，不含账号、密钥或应用数据。", 13);
-        self = action(root, "直接导出 K90 当前安装包", true, v -> choose(Collections.singletonList(getPackageName())));
-        search = input(root, "搜索系统可见的应用或包名", "");
+        catalog = new AppCatalog(getPackageManager());
+        getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
+                | android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        LinearLayout query = row(root);
+        search = input(query, "搜索名称或输入完整包名", "");
+        search.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 3));
+        search.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        exact = action(query, "查包名", false, v -> selectPackage(search.getText().toString().trim()));
+        // Scroll the extra controls with the list to leave room for results in landscape and split screen.
+        list = new ListView(this);
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.VERTICAL);
+        text(header, "APK 导出备份", 20);
+        text(header, "仅在本机读取应用列表。单包保存为 APK，分包保存为 APKS，多选导出 ZIP。不含应用数据和密钥。", 13);
+        LinearLayout tools = row(header);
+        pick = action(tools, "系统选应用", false, v -> pickApp());
+        refresh = action(tools, "刷新", false, v -> scan());
+        permissions = action(tools, "权限设置", false, v -> {
+            try {
+                startActivityForResult(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:" + getPackageName())), PERMISSIONS);
+            } catch (RuntimeException e) { toast("请在系统应用管理中查看本应用的权限。"); }
+        });
+        LinearLayout options = row(header);
+        self = action(options, "直接导出 K90", false, v -> choose(Collections.singletonList(getPackageName())));
         system = new CheckBox(this);
         system.setText("包含系统应用");
         system.setTextColor(MUTED);
-        root.addView(system);
-        list = new ListView(this);
+        options.addView(system, new LinearLayout.LayoutParams(0, -2, 1));
+        coverage = text(header, "正在读取可见应用…", 13);
+        list.addHeaderView(header, null, false);
         list.setChoiceMode(ListView.CHOICE_MODE_MULTIPLE);
         adapter = new ArrayAdapter<ApkArchive.App>(this, android.R.layout.simple_list_item_multiple_choice, filtered) {
             @Override public View getView(int position, View convert, ViewGroup parent) {
@@ -79,7 +103,9 @@ public final class BackupActivity extends UiKit {
         };
         list.setAdapter(adapter);
         list.setOnItemClickListener((p, v, i, id) -> {
-            String pkg = filtered.get(i).pkg;
+            int index = i - list.getHeaderViewsCount();
+            if (index < 0 || index >= filtered.size() || reading || writing) return;
+            String pkg = filtered.get(index).pkg;
             if (!selected.add(pkg)) selected.remove(pkg);
             selection();
         });
@@ -101,29 +127,81 @@ public final class BackupActivity extends UiKit {
             public void afterTextChanged(Editable s) {}
         });
         system.setOnCheckedChangeListener((v, value) -> filter());
+        if (pending == null) scan();
+    }
+
+    private void scan() {
+        if (reading || writing) return;
+        reading = true;
+        enableControls(false);
+        status.setText("正在读取应用和桌面图标…");
         worker.execute(() -> {
-            List<ApkArchive.App> found = new ArrayList<>();
-            try {
-                for (PackageInfo p : getPackageManager().getInstalledPackages(0)) {
-                    if (Thread.currentThread().isInterrupted()) return;
-                    if (p.applicationInfo == null || p.applicationInfo.sourceDir == null) continue;
-                    try { found.add(entry(p)); } catch (RuntimeException ignored) { }
-                }
-                found.sort((a, b) -> a.name.compareToIgnoreCase(b.name));
-            } catch (RuntimeException ignored) { }
+            AppCatalog.Result result = catalog.scan();
+            String own = getPackageName();
+            ApkArchive.App current = catalog.lookup(own);
+            if (current != null) result.entries.put(own, current);
+            List<ApkArchive.App> found = result.sorted();
+            long others = found.stream().filter(a -> !a.system && !a.pkg.equals(own)).count();
             runOnUiThread(() -> {
-                if (isDestroyed()) return;
+                if (isDestroyed() || isFinishing()) return;
+                reading = false;
+                apps.clear();
                 apps.addAll(found);
+                selected.retainAll(result.entries.keySet());
+                boolean limited = others == 0 || result.partial;
+                coverage.setTextColor(limited ? 0xff9b4c12 : TEAL);
+                coverage.setText("可见其他用户应用 " + others + " 个，含系统应用共 " + apps.size() + " 个。"
+                        + (limited ? "系统可能限制了「获取应用列表」。请检查权限后刷新，或试试系统选应用、查包名。系统拒绝时仍可能无法读取。"
+                                   : "找不到时可用系统选择或检查「获取应用列表」权限。"));
+                enableControls(true);
                 filter();
             });
         });
     }
 
-    private ApkArchive.App entry(PackageInfo p) {
-        ApplicationInfo a = p.applicationInfo;
-        return new ApkArchive.App(a.loadLabel(getPackageManager()).toString(), p.packageName,
-                p.versionName == null ? String.valueOf(p.versionCode) : p.versionName,
-                a.sourceDir, a.splitSourceDirs, (a.flags & ApplicationInfo.FLAG_SYSTEM) != 0);
+    private void pickApp() {
+        try {
+            startActivityForResult(new Intent(Intent.ACTION_PICK_ACTIVITY)
+                    .putExtra(Intent.EXTRA_INTENT, AppCatalog.launcher())
+                    .putExtra(Intent.EXTRA_TITLE, "选择要导出的应用"), PICK);
+        } catch (RuntimeException unavailable) {
+            status.setText("本机没有系统应用选择器，请输入完整包名后点「查包名」。");
+        }
+    }
+
+    private void selectPackage(String name) {
+        if (reading || writing) return;
+        if (name == null || name.length() > 255 || !name.matches("[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z][a-zA-Z0-9_]*)+")) {
+            status.setText("请填写完整包名，例如 com.ppt.k90monitor");
+            return;
+        }
+        for (ApkArchive.App a : apps) if (a.pkg.equals(name)) { mark(a); return; }
+        reading = true;
+        enableControls(false);
+        status.setText("正在查找 " + name);
+        worker.execute(() -> {
+            ApkArchive.App found = catalog.lookup(name);
+            runOnUiThread(() -> {
+                if (isDestroyed() || isFinishing()) return;
+                reading = false;
+                enableControls(true);
+                if (found == null) {
+                    status.setText("未找到此包或系统拒绝访问。请核对包名和「获取应用列表」权限。");
+                    return;
+                }
+                apps.add(0, found);
+                mark(found);
+            });
+        });
+    }
+
+    private void mark(ApkArchive.App app) {
+        if (app.system) system.setChecked(true);
+        selected.add(app.pkg);
+        search.setText(app.pkg);
+        search.setSelection(app.pkg.length());
+        filter();
+        list.setSelection(list.getHeaderViewsCount() + filtered.indexOf(app));
     }
 
     private void filter() {
@@ -135,8 +213,8 @@ public final class BackupActivity extends UiKit {
         }
         list.clearChoices();
         adapter.notifyDataSetChanged();
-        for (int i = 0; i < filtered.size(); i++) if (selected.contains(filtered.get(i).pkg)) list.setItemChecked(i, true);
-        if (!writing) selection();
+        for (int i = 0; i < filtered.size(); i++) if (selected.contains(filtered.get(i).pkg)) list.setItemChecked(i + list.getHeaderViewsCount(), true);
+        if (!writing && !reading) selection();
     }
 
     private static String size(long bytes) { return String.format(Locale.US, "%.1f MiB", bytes / 1048576d); }
@@ -150,23 +228,56 @@ public final class BackupActivity extends UiKit {
 
     private List<ApkArchive.App> resolve(List<String> pkgs) throws Exception {
         List<ApkArchive.App> out = new ArrayList<>();
-        for (String pkg : pkgs) out.add(entry(getPackageManager().getPackageInfo(pkg, 0)));
+        AppCatalog.Result visible = null;
+        for (String pkg : pkgs) {
+            ApkArchive.App item = catalog.lookup(pkg);
+            if (item == null) {
+                // A permitted launcher result can exist even when direct package lookup is filtered.
+                if (visible == null) visible = catalog.scan();
+                item = visible.entries.get(pkg);
+            }
+            if (item == null) throw new IOException();
+            for (java.io.File part : item.parts)
+                if (!part.canRead() || part.length() <= 0) throw new IOException();
+            out.add(item);
+        }
         return out;
     }
 
     private void choose(List<String> pkgs) {
-        if (writing || pkgs.isEmpty()) return;
-        try {
-            pending = new ArrayList<>(pkgs);
-            List<ApkArchive.App> targets = resolve(pkgs);
-            String type = ApkArchive.singleApk(targets) ? "application/vnd.android.package-archive"
-                    : targets.size() == 1 ? "application/octet-stream" : "application/zip";
-            startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                    .setType(type).putExtra(Intent.EXTRA_TITLE, ApkArchive.fileName(targets)), SAVE);
-        } catch (Exception e) {
-            pending = null;
-            toast("无法读取安装包或打开系统保存窗口，请刷新后重试。");
-        }
+        if (writing || reading || pkgs.isEmpty()) return;
+        reading = true;
+        enableControls(false);
+        status.setText("正在核对安装包与分包权限…");
+        worker.execute(() -> {
+            List<ApkArchive.App> targets;
+            try { targets = resolve(pkgs); }
+            catch (Exception denied) {
+                runOnUiThread(() -> {
+                    if (isDestroyed()) return;
+                    reading = false;
+                    enableControls(true);
+                    status.setText("所选安装包不可读。请检查应用列表权限，刷新后重新选择。");
+                });
+                return;
+            }
+            runOnUiThread(() -> {
+                if (isDestroyed() || isFinishing()) return;
+                reading = false;
+                enableControls(true);
+                selection();
+                pending = new ArrayList<>(pkgs);
+                String type = ApkArchive.singleApk(targets) ? "application/vnd.android.package-archive"
+                        : targets.size() == 1 ? "application/octet-stream" : "application/zip";
+                try {
+                    startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                            .setType(type).putExtra(Intent.EXTRA_TITLE, ApkArchive.fileName(targets)), SAVE);
+                } catch (RuntimeException e) {
+                    pending = null;
+                    status.setText("无法打开系统文件保存窗口。");
+                }
+            });
+        });
     }
 
     @Override protected void onSaveInstanceState(Bundle out) {
@@ -174,13 +285,15 @@ public final class BackupActivity extends UiKit {
         if (pending != null) out.putStringArrayList("pending", pending);
     }
 
+    private void enableControls(boolean enabled) {
+        for (View v : new View[]{self, list, system, search, exact, refresh, pick, permissions}) v.setEnabled(enabled);
+        export.setEnabled(enabled && !selected.isEmpty());
+        clear.setEnabled(enabled || writing);
+    }
+
     private void busy(boolean active) {
         writing = active;
-        self.setEnabled(!active);
-        list.setEnabled(!active);
-        system.setEnabled(!active);
-        search.setEnabled(!active);
-        export.setEnabled(!active && !selected.isEmpty());
+        enableControls(!active);
         clear.setText(active ? "取消导出" : "清空选择");
         progress.setProgress(0);
         progress.setVisibility(active ? View.VISIBLE : View.GONE);
@@ -188,10 +301,19 @@ public final class BackupActivity extends UiKit {
 
     @Override protected void onActivityResult(int code, int result, Intent data) {
         super.onActivityResult(code, result, data);
+        if (code == PERMISSIONS) { scan(); return; }
+        if (code == PICK) {
+            if (result == RESULT_OK && data != null && data.getComponent() != null)
+                selectPackage(data.getComponent().getPackageName());
+            return;
+        }
         if (code != SAVE || pending == null) return;
         List<String> pkgs = pending;
         pending = null;
-        if (result != RESULT_OK || data == null || data.getData() == null) return;
+        if (result != RESULT_OK || data == null || data.getData() == null) {
+            if (apps.isEmpty()) scan();
+            return;
+        }
         Uri destination = data.getData();
         cancel = false;
         busy(true);
@@ -232,6 +354,7 @@ public final class BackupActivity extends UiKit {
         runOnUiThread(() -> {
             if (isDestroyed()) return;
             busy(false);
+            if (apps.isEmpty()) scan();
             status.setText(done);
         });
     }

@@ -13,7 +13,8 @@ final class VoiceProfile {
     static final int SYSTEM = 0, COMPAT = 1, DOUBAO = 2, REALTIME = 3;
     String base = OFFICIAL, key = "", model = DEFAULT_CHAT;
     String prompt = "你是手机语音助手，使用用户说话的语言自然回答，尽量在 150 字内说清要点，不使用 Markdown。";
-    int asr, tts;
+    // New setups explicitly show API input. Previously saved system recognition stays system-only.
+    int asr = COMPAT, tts;
     String audioBase = "", audioKey = "", asrModel = "gpt-transcribe";
     String speechModel = "gpt-4o-mini-tts", voice = "coral", systemVoice = "";
     String liveModel = "gpt-realtime-2.1-mini", liveVoice = "marin";
@@ -90,6 +91,8 @@ final class VoiceProfile {
 
     void validate() {
         chatURL();
+        if (asr < SYSTEM || asr > DOUBAO || tts < SYSTEM || tts > REALTIME)
+            throw new IllegalArgumentException("请重新选择语音输入和回复方式。");
         credential(key, "对话 API Key");
         if (model.trim().isEmpty()) throw new IllegalArgumentException("请填写对话模型。");
         if (asr == COMPAT || tts == COMPAT || tts == REALTIME) {

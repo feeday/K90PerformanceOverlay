@@ -12,12 +12,12 @@
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
 
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <!-- Only BackupActivity enumerates installed apps, locally and on explicit user request. -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <queries>
-        <intent>
-            <action android:name="android.intent.action.MAIN" />
-            <category android:name="android.intent.category.LAUNCHER" />
-        </intent>
         <intent><action android:name="android.speech.RecognitionService" /></intent>
         <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>
     </queries>
@@ -32,16 +32,8 @@
             android:label="APK 导出备份" android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" />
         <activity android:name=".VoiceSettingsActivity" android:exported="false"
             android:label="语音助手设置" android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" />
-        <activity android:name=".TalkActivity" android:exported="false"
-            android:label="K90 语音助手" android:taskAffinity="com.ppt.k90monitor.talk"
-            android:excludeFromRecents="true" android:launchMode="singleTask"
-            android:theme="@android:style/Theme.Material.Light.Dialog.NoActionBar"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" />
         <service android:name=".MicOverlayService" android:exported="false"
-            android:foregroundServiceType="specialUse">
-            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="User-enabled movable shortcut to visible voice dialog. No background recording." />
-        </service>
+            android:foregroundServiceType="microphone|mediaPlayback" />
 
         <activity
             android:name=".StressTestActivity"

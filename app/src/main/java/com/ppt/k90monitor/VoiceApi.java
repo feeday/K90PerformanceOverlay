@@ -80,6 +80,8 @@ final class VoiceApi {
                     int code = r.code();
                     String hint = code == 401 || code == 403 ? "请检查密钥与服务授权"
                             : code == 429 ? "额度不足或请求过快"
+                            : (code == 404 || code == 405) && "语音转写".equals(task)
+                                ? "此地址或模型不支持转写，请检查 /audio/transcriptions 或单独配置语音地址"
                             : code >= 300 && code < 400 ? "已阻止重定向，请填写最终地址"
                             : "请检查接口、模型及服务开通状态";
                     throw new Failure(task + "失败（HTTP " + code + "），" + hint);
@@ -111,6 +113,8 @@ final class VoiceApi {
     }
 
     String transcribe(byte[] wav) throws Exception {
+        if (p.asr != VoiceProfile.COMPAT && p.asr != VoiceProfile.DOUBAO)
+            throw new Failure("当前未开启云端语音转写。");
         boolean dou = p.asr == VoiceProfile.DOUBAO;
         Request.Builder req;
         RequestBody body;
@@ -128,12 +132,14 @@ final class VoiceApi {
         }
         JSONObject result = new JSONObject(utf8(post(req, body, 1 << 20, dou ? "豆包识别" : "语音转写")));
         if (dou) result = result.optJSONObject("result");
-        String text = result == null || result.isNull("text") ? "" : result.optString("text").trim();
-        if (text.isEmpty()) throw new Failure("没有识别到文字，请重试或换用其他识别服务。");
-        return text;
+        Object value = result == null ? null : result.opt("text");
+        String text = value instanceof String ? (String) value : null;
+        if (!VoiceInput.valid(text)) throw new Failure("未识别到有效语音，请重试或换用其他转写服务。");
+        return text.trim();
     }
 
     String chat(String question, List<String[]> history) throws Exception {
+        if (!VoiceInput.valid(question)) throw new Failure("未听清问题，请重新说话。");
         String url = p.chatURL();
         boolean responses = url.endsWith("/responses");
         JSONArray messages = new JSONArray();

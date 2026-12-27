@@ -30,6 +30,7 @@ public class MainActivity extends Activity {
     private TextView status;
     private TextView ftpStatus;
     private Button micToggle;
+    private final MicSetup micSetup = new MicSetup(this, this::updateMicButton);
     private LinearLayout panelOptions;
     private Button tempMode, fullMode, panelMode;
     private EditText ftpPort;
@@ -56,6 +57,19 @@ public class MainActivity extends Activity {
         super.onResume();
         updateStatus();
         updateFtpStatus();
+    }
+
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (focused) {
+            micSetup.whenVisible();
+            updateMicButton();
+        }
+    }
+
+    @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(code, permissions, results);
+        micSetup.onPermission(code, results);
     }
 
     private View buildUi() {
@@ -163,19 +177,17 @@ public class MainActivity extends Activity {
         micToggle.setOnClickListener(v -> {
             if (MicOverlayService.running) {
                 stopService(new Intent(this, MicOverlayService.class));
-            } else if (!Settings.canDrawOverlays(this)) {
-                requestOverlayPermission();
             } else if (!VoiceStore.configured(this)) {
                 startActivity(new Intent(this, VoiceSettingsActivity.class));
             } else {
-                MicOverlayService.start(this);
+                micSetup.enable();
             }
             micToggle.postDelayed(this::updateMicButton, 400);
         });
         voiceRow.addView(micToggle, weightedButton());
         root.addView(voiceRow, new LinearLayout.LayoutParams(-1, -2));
         TextView voiceHint = new TextView(this);
-        voiceHint.setText("话筒与性能监控独立。轻触开始对话，拖动定位，长按隐藏。仅在对话框内收音。");
+        voiceHint.setText("点一下话筒直接说，停顿自动发送并朗读。红色收音，蓝色等待，绿色声波播报。再点可结束收音或打断，长按隐藏。");
         voiceHint.setTextSize(13);
         voiceHint.setTextColor(Color.DKGRAY);
         root.addView(voiceHint, new LinearLayout.LayoutParams(-1, -2));
@@ -464,11 +476,6 @@ public class MainActivity extends Activity {
 
     private void updateMicButton() {
         if (micToggle != null) micToggle.setText(MicOverlayService.running ? "关闭悬浮话筒" : "开启悬浮话筒");
-    }
-
-    @Override public void onWindowFocusChanged(boolean focus) {
-        super.onWindowFocusChanged(focus);
-        if (focus) updateMicButton();
     }
 
     private void updateStatus() {

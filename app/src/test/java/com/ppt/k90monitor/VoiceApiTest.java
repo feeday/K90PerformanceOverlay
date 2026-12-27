@@ -168,6 +168,48 @@ public class VoiceApiTest {
         assertEquals("audio", response.getJSONArray("output_modalities").getString(0));
     }
 
+    @Test public void failedRecognitionIsNotAQuestion() throws Exception {
+        for (String text : new String[]{"语音识别失败", " 语音识别失败，请重试！", "识别失败（5）", "Speech recognition failed.",
+                "系统识别未成功（5）", "", "。。。", "\u200b"}) {
+            assertThrows(VoiceApi.Failure.class, () -> api().chat(text, Collections.emptyList()));
+            assertNull(sent.get());
+        }
+        assertTrue(VoiceInput.valid("为什么语音识别失败？"));
+        assertTrue(VoiceInput.valid("语音识别失败怎么办"));
+        assertEquals("", VoiceInput.best(null));
+        assertEquals("今天天气", VoiceInput.best(java.util.Arrays.asList(null, "语音识别失败", " 今天天气 ")));
+    }
+
+    @Test public void rejectBadTranscriptBeforeChat() throws Exception {
+        for (String result : new String[]{"{}", "{\"text\":null}", "{\"text\":false}", "{\"text\":\"语音识别失败\"}"}) {
+            data = result;
+            assertThrows(VoiceApi.Failure.class, () -> api().transcribe(new byte[]{1,2}));
+            assertEquals("/v1/audio/transcriptions", sent.get().url().encodedPath());
+        }
+        p.asr = VoiceProfile.DOUBAO;
+        p.douKey = "fake";
+        data = "{\"result\":{\"text\":\"语音识别失败\"}}";
+        assertThrows(VoiceApi.Failure.class, () -> api().transcribe(new byte[]{1}));
+    }
+
+    @Test public void storedSystemInputNeverUploadsAudio() throws Exception {
+        assertEquals(VoiceProfile.COMPAT, p.asr);
+        p.asr = VoiceProfile.SYSTEM;
+        VoiceProfile saved = new VoiceProfile(p.json());
+        assertEquals(VoiceProfile.SYSTEM, saved.asr);
+        assertThrows(VoiceApi.Failure.class, () -> api().transcribe(new byte[]{1,2}));
+        assertNull(sent.get());
+    }
+
+    @Test public void chunkBreaksDoNotSplitEmojiOrLoseWords() {
+        String question = "甲".repeat(599) + "😀" + "乙";
+        int cut = VoiceInput.chunk(question);
+        assertEquals(599, cut);
+        assertEquals("😀乙", question.substring(cut));
+        assertEquals(401, VoiceInput.chunk("请".repeat(400) + "。" + "答".repeat(250)));
+        assertEquals(3, VoiceInput.chunk("你好。"));
+    }
+
     @Test public void settingsRoundTrip() throws Exception {
         p.key = "abc";
         p.tts = VoiceProfile.DOUBAO;

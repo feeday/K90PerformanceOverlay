@@ -12,7 +12,7 @@ import java.nio.ByteOrder;
 import static com.ppt.k90monitor.SpeechAudio.SAMPLE_RATE;
 import static com.ppt.k90monitor.SpeechAudio.WINDOW;
 
-/** Short in-memory recording, created only by a visible, permission-checked dialog. */
+/** Short in-memory recording, created only on a user tap while the microphone service is active. */
 final class MicCapture {
     private volatile boolean finish, cancelled;
     void finish() { finish = true; }
@@ -45,8 +45,8 @@ final class MicCapture {
                 if (detector.feed(samples, n)) break;
             }
             if (cancelled || Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
-            if (data.size() < SAMPLE_RATE / 3 || (!finish && !detector.heard()))
-                throw new VoiceApi.Failure("没有听清，请靠近话筒重试。也可手动点「说完了」。");
+            if (data.size() < SAMPLE_RATE / 3 || !detector.heard())
+                throw new VoiceApi.Failure("未检测到说话声，请检查麦克风开关、占用与录音权限。");
             return SpeechAudio.wav(data.toByteArray(), SAMPLE_RATE);
         } finally {
             try { if (mic.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) mic.stop(); }

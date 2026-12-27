@@ -1,6 +1,6 @@
 package com.ppt.k90monitor;
 
-import android.app.Activity;
+import android.content.Context;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
@@ -16,9 +16,9 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.function.Consumer;
 
-/** One reply, owned and stopped by TalkActivity. No persistent recording or playback files. */
+/** One reply, owned and stopped by the current voice session. No persistent recording or playback files. */
 final class ReplyPlayer {
-    private final Activity context;
+    private final Context context;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final Consumer<String> finished;
     private final AudioAttributes attrs = new AudioAttributes.Builder()
@@ -29,7 +29,7 @@ final class ReplyPlayer {
     private MediaPlayer player;
     private boolean released;
 
-    ReplyPlayer(Activity context, Consumer<String> finished) {
+    ReplyPlayer(Context context, Consumer<String> finished) {
         this.context = context;
         this.finished = finished;
         manager = context.getSystemService(AudioManager.class);
@@ -120,8 +120,13 @@ final class ReplyPlayer {
     void release() {
         if (released) return;
         released = true;
-        if (player != null) player.release();
-        if (engine != null) { engine.stop(); engine.shutdown(); }
-        if (manager != null && focus != null) manager.abandonAudioFocusRequest(focus);
+        ui.removeCallbacksAndMessages(null);
+        if (player != null) try { player.release(); } catch (RuntimeException ignored) { }
+        if (engine != null) {
+            try { engine.stop(); } catch (RuntimeException ignored) { }
+            try { engine.shutdown(); } catch (RuntimeException ignored) { }
+        }
+        if (manager != null && focus != null) try { manager.abandonAudioFocusRequest(focus); }
+        catch (RuntimeException ignored) { }
     }
 }
