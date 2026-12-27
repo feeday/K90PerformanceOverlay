@@ -16,19 +16,55 @@ import java.util.function.LongSupplier;
 /** Optional single-flight, read-only sampler. Never run su from a UI or normal sampling thread. */
 final class PanelRoot {
     static final String KGSL = "/sys/class/kgsl/kgsl-3d0";
-    static final String GMEM = "/sys/class/kgsl/kgsl/page_alloc";
     static final String DMC = "/sys/class/devfreq/dmc/cur_freq";
     static final String MCCC = "/sys/kernel/debug/clk/measure_only_mccc_clk/clk_measure";
     static final String[] EXTRA = {
         KGSL + "/gpu_busy_percentage", KGSL + "/devfreq/gpu_load", KGSL + "/gpu_load",
         KGSL + "/gpubusy", KGSL + "/devfreq/gpubusy", KGSL + "/devfreq/cur_freq",
-        KGSL + "/gpuclk", KGSL + "/clock_mhz", GMEM, DMC, MCCC,
+        KGSL + "/gpuclk", KGSL + "/clock_mhz", DMC, MCCC,
         "/sys/block/sda/stat", "/sys/block/mmcblk0/stat", "/sys/class/scsi_host/host0/proc_name",
         "/sys/class/power_supply/battery/current_now", "/sys/class/power_supply/battery/voltage_now"
     };
 
     // Only constant paths and commands. The layer name stays a single quoted dumpsys argument.
     // Only timestamps, counters and hardware nodes leave the subprocess, never app names.
+    // Android 15/16 may print RequestedLayerState{...#id parentId=...} in --list.
+    // --latency accepts only the actual layer name, including its #id. Never eval a title.
+    static final String FRAME_SCRIPT = """
+            foreground() {
+              sed -nE '/mCurrentFocus=|mFocusedApp=|topResumedActivity[=:]|mResumedActivity[=:]/s@.*[[:space:]]u[0-9]+[[:space:]]+([a-zA-Z0-9._]+)/.*@\\1@p' |
+                grep -v '^com\\.ppt\\.k90monitor$' | head -n 1
+            }
+            pkg=$(dumpsys -t 1 window displays 2>/dev/null | foreground)
+            [ -n "$pkg" ] || pkg=$(dumpsys -t 1 activity activities 2>/dev/null | foreground)
+            if [ -n "$pkg" ]; then
+              printf 'P|\\n'
+              dumpsys -t 1 SurfaceFlinger --list 2>/dev/null |
+                sed -E 's/^[[:space:]]*RequestedLayerState\\{(.*#[0-9]+)( [^}]*)?\\}$/\\1/;s/^\\[[0-9]+\\]//' | (
+                blast= previous= surface= window= plain=
+                while IFS= read -r name; do
+                  case " $name" in
+                    *[!a-zA-Z0-9._]"$pkg/"*|*[!a-zA-Z0-9._]"$pkg#"*|*[!a-zA-Z0-9._]"$pkg]"*) ;;
+                    *) continue;;
+                  esac
+                  case "$name" in
+                    *Background*|*Splash*|*Snapshot*|*Dim\\ Layer*|*WindowToken*|*ActivityRecord*|*InputSink*|*Bounds\\ for*|*Transition\\ Root*) continue;;
+                    *SurfaceView*BLAST*) previous="$blast"; blast="$name";;
+                    *SurfaceView*) surface="$name";;
+                    *BLAST*) window="$name";;
+                    *) plain="$name";;
+                  esac
+                done
+                for layer in "$blast" "$previous" "$surface" "$window" "$plain"; do
+                  [ -n "$layer" ] || continue
+                  dumpsys -t 1 SurfaceFlinger --latency "$layer" 2>/dev/null |
+                    sed -nE '/^[[:space:]]*[0-9]+[[:space:]]+[0-9]+[[:space:]]+[0-9]+[[:space:]]*$/s/^/F|/p'
+                  printf 'L|\\n'
+                done
+              )
+            fi
+            """;
+
     static final String SCRIPT = """
             PATH=/system/bin:/system/xbin
             export PATH
@@ -64,34 +100,14 @@ final class PanelRoot {
             while IFS= read -r line; do
               case "$line" in cpu*) printf 'C|%s\\n' "$line";; *) break;; esac
             done < /proc/stat
-            grep -E '^Swap(Total|Free):' /proc/meminfo
-            pkg=$(dumpsys -t 1 window displays 2>/dev/null |
-              sed -nE 's/.*mCurrentFocus=Window\\{[^ ]+ u[0-9]+ ([a-zA-Z0-9._]+)\\/.*/\\1/p' | head -n 1)
-            if [ -n "$pkg" ]; then
-              layer=$(dumpsys -t 1 SurfaceFlinger --list 2>/dev/null | (
-                best=
-                while IFS= read -r name; do
-                  case "$name" in
-                    *Background*|*Splash*|*Snapshot*|*Dim\\ Layer*|*WindowToken*|*ActivityRecord*) continue;;
-                    *SurfaceView*"$pkg/"*BLAST*) best="$name"; break;;
-                    *SurfaceView*"$pkg/"*) best="$name";;
-                    *" $pkg/"*BLAST*|"$pkg/"*BLAST*|"$pkg/"*\\#*) [ -n "$best" ] || best="$name";;
-                  esac
-                done
-                printf '%s' "$best"
-              ))
-              if [ -n "$layer" ]; then
-                dumpsys -t 1 SurfaceFlinger --latency "$layer" 2>/dev/null |
-                  sed -nE '/^[[:space:]]*[0-9]+[[:space:]]+[0-9]+[[:space:]]+[0-9]+[[:space:]]*$/s/^/F|/p'
-              fi
-            fi
             # Some simpleperf builds relax kernel policy on startup. Never request that change.
             if [ -x /system/bin/simpleperf ] && [ "$(cat /proc/sys/kernel/perf_event_paranoid)" = -1 ]; then
               /system/bin/simpleperf stat -a --per-core -e instructions --duration 0.25 2>&1 |
                 sed -nE '/instructions|Total test time/s/^/I|/p'
             fi
+            @FRAMES@
             printf 'K90_END\\n'
-            """.replace("@NODES@", String.join(" ", EXTRA));
+            """.replace("@NODES@", String.join(" ", EXTRA)).replace("@FRAMES@", FRAME_SCRIPT);
 
     static final class Sample {
         final long at;
@@ -99,28 +115,34 @@ final class PanelRoot {
         final Map<Integer, PanelCounters.Tick> cpu = new HashMap<>();
         final Map<Integer, Float> inst;
         final float fps;
-        long swapTotal = -1, swapFree = -1;
+        final String fpsHint;
         Sample(List<String> lines, long at, long nowNs) {
             this.at = at;
             List<String> frames = new ArrayList<>(), perf = new ArrayList<>();
+            float rate = Float.NaN;
+            String hint = "无前台";
             for (String line : lines) {
                 if (line.startsWith("C|")) PanelCounters.addCpu(cpu, line.substring(2));
+                else if (line.equals("P|")) hint = "无图层";
                 else if (line.startsWith("F|")) frames.add(line.substring(2));
+                else if (line.startsWith("L|")) {
+                    // Each layer has its own history. Mixing two 30 FPS layers can look like 60 FPS.
+                    long captured = PanelCounters.number(line.substring(2));
+                    long end = captured > 0 && captured <= nowNs ? captured : nowNs;
+                    if (!Float.isFinite(rate) && nowNs - end <= 1_500_000_000L)
+                        rate = PanelCounters.frameRate(frames, end);
+                    frames.clear();
+                    hint = "无新帧";
+                }
                 else if (line.startsWith("I|")) perf.add(line.substring(2));
-                else if (line.startsWith("SwapTotal:")) swapTotal = kib(line);
-                else if (line.startsWith("SwapFree:")) swapFree = kib(line);
                 else if (line.startsWith("/sys/")) {
                     int sep = line.indexOf('|');
                     if (sep > 0) nodes.put(line.substring(0, sep), line.substring(sep + 1).trim());
                 }
             }
-            fps = PanelCounters.frameRate(frames, nowNs);
+            fps = rate;
+            fpsHint = hint;
             inst = PanelCounters.instructions(perf);
-        }
-
-        static long kib(String line) {
-            String[] v = line.trim().split("\\s+");
-            return v.length == 3 && v[2].equals("kB") ? PanelCounters.number(v[1]) : -1;
         }
 
         boolean fresh(long now) { return now >= at && now - at <= 3500; }
@@ -199,6 +221,8 @@ final class PanelRoot {
             try (BufferedReader in = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
                 String line;
                 while ((line = in.readLine()) != null) {
+                    // Timestamp each dump when it arrives, before any slower fallback finishes.
+                    if (line.equals("L|")) line += System.nanoTime();
                     if (lines.size() < 2048 && line.length() < 512) lines.add(line);
                 }
             }

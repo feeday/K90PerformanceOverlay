@@ -42,7 +42,7 @@ final class PanelView extends View {
         this.net = net;
         this.access = access;
         this.mini = mini;
-        int height = mini ? 96 : 289 + 14 * Math.max(0, frame.cores.size() - 8) + (cooler == null ? 0 : 20);
+        int height = mini ? 96 : 266 + 14 * Math.max(0, frame.cores.size() - 8) + (cooler == null ? 0 : 20);
         if (this.zoom != zoom || this.maxW != maxW || this.maxH != maxH || logicalHeight != height) {
             this.zoom = zoom;
             this.maxW = maxW;
@@ -53,7 +53,7 @@ final class PanelView extends View {
         MetricReader.Snapshot m = frame.metrics;
         setContentDescription(access + "  CPU " + percent(m.cpuUsage) + " " + temp(m.cpuTempC)
                 + "  GPU " + percent(m.gpuUsage) + " " + temp(m.gpuTempC) + "  电池 " + percent(m.batteryLevel)
-                + "  内存 " + percent(m.memUsage) + "  FPS " + decimal(frame.fps, "%.1f")
+                + "  内存 " + percent(m.memUsage) + "  DDR " + temp(frame.ddrC) + "  FPS " + fpsText()
                 + "  下载 " + speed(net.downBytesPerSec) + "  上传 " + speed(net.upBytesPerSec)
                 + (mini ? "  单击展开" : "  单击收起"));
         invalidate();
@@ -85,9 +85,14 @@ final class PanelView extends View {
                 Float.isFinite(s.gpuFreqMHz) ? decimal(s.gpuFreqMHz, "%.0f MHz") : temp(s.gpuTempC), BLUE);
         dial(c, x + 2 * dx, first + 2 * dy, "BAT", s.batteryLevel, temp(s.batteryTempC), GOLD);
         dial(c, x + 3 * dx, first + 3 * dy, "RAM", s.memUsage,
-                s.memTotalBytes > 0 ? fmt("%.1f GiB", s.memUsedBytes / 1073741824.0) : NA, LILAC);
+                !mini && Float.isFinite(frame.ddrMHz) ? fmt("%.0f MHz", frame.ddrMHz)
+                        : s.memTotalBytes > 0 ? fmt("%.1f GiB", s.memUsedBytes / 1073741824.0) : NA, LILAC);
         if (!mini) details(c, s);
         c.restore();
+    }
+
+    private String fpsText() {
+        return Float.isFinite(frame.fps) ? fmt("%.1f", frame.fps) : frame.fpsHint;
     }
 
     private void header(Canvas c) {
@@ -100,7 +105,8 @@ final class PanelView extends View {
         int accent = access.equals("ROOT") ? MINT : access.equals("APP") ? BLUE : GOLD;
         label(c, access, 65, 125, 13.5f, 9.5f, accent, true);
         label(c, "FPS", 139, 161, 13.5f, 9, SUB, true);
-        label(c, decimal(frame.fps, "%.1f"), 164, 202, 13.5f, 12.5f, INK, true);
+        boolean hasFps = Float.isFinite(frame.fps);
+        label(c, fpsText(), 164, 202, 13.5f, hasFps ? 12.5f : 9.5f, hasFps ? INK : SUB, true);
         int direction = mini ? 1 : -1;
         line(c, 212, 14 - 2 * direction, 216, 14 + 2 * direction, 1.5f, SUB);
         line(c, 216, 14 + 2 * direction, 220, 14 - 2 * direction, 1.5f, SUB);
@@ -108,7 +114,7 @@ final class PanelView extends View {
     }
 
     private void dial(Canvas c, float x, float y, String name, float pct, String caption, int color) {
-        float radius = mini ? 19.5f : 20.5f;
+        float radius = mini ? 19.5f : 18.8f;
         pen.setStyle(Paint.Style.STROKE);
         pen.setStrokeWidth(3.3f);
         pen.setColor(TRACK);
@@ -120,7 +126,7 @@ final class PanelView extends View {
         }
         label(c, name, x - 15, x + 15, y - 6.3f, 8.2f, color, true);
         label(c, percent(pct), x - 16, x + 16, y + 5.4f, 11.3f, INK, true);
-        label(c, caption, x - 26, x + 26, y + 30, 9.6f, SUB, false);
+        label(c, caption, x - 26, x + 26, y + (mini ? 30 : 28), 9.6f, SUB, false);
     }
 
     private void details(Canvas c, MetricReader.Snapshot s) {
@@ -130,20 +136,14 @@ final class PanelView extends View {
         label(c, "GPU", 150, 175, 39, 9.2f, BLUE, true);
         label(c, temp(s.gpuTempC), 176, 223, 39, 11.3f, INK, true);
         label(c, "RAM", 68, 93, 55, 9.2f, LILAC, true);
-        String memory = s.memTotalBytes <= 0 ? NA : fmt("%.1f / %.1f GiB",
+        String memory = s.memTotalBytes <= 0 ? NA : fmt("%.1f/%.1fG",
                 s.memUsedBytes / 1073741824.0, s.memTotalBytes / 1073741824.0);
-        label(c, memory, 96, 223, 55, 11, INK, false);
-        label(c, "SWP", 68, 93, 71, 9, SUB, true);
-        label(c, percent(frame.swap), 94, 131, 71, 10.8f, INK, false);
-        label(c, "GMEM", 134, 168, 71, 9, SUB, true);
-        label(c, frame.gpuBytes < 0 ? NA : fmt("%.0f MiB", frame.gpuBytes / 1048576.0),
-                170, 223, 71, 10.8f, INK, false);
-        label(c, "DDR", 68, 93, 87, 9, SUB, true);
-        label(c, temp(frame.ddrC), 94, 140, 87, 10.8f, INK, false);
-        label(c, decimal(frame.ddrMHz, "%.0f MHz"), 145, 223, 87, 10.8f, INK, false);
-        line(c, 70, 97, 222, 97, .75f, RULE);
+        label(c, memory, 94, 150, 55, 10.5f, INK, false);
+        label(c, "DDR", 151, 176, 55, 9.2f, LILAC, true);
+        label(c, temp(frame.ddrC), 176, 223, 55, 11.3f, INK, true);
+        line(c, 70, 66, 222, 66, .75f, RULE);
         cpuRows(c);
-        int y = 232 + Math.max(0, frame.cores.size() - 8) * 14;
+        int y = 209 + Math.max(0, frame.cores.size() - 8) * 14;
         line(c, 70, y, 222, y, .75f, RULE);
         label(c, "BAT", 68, 93, y + 11, 9.2f, GOLD, true);
         label(c, decimal(s.volts, "%.2f V"), 95, 149, y + 11, 11, INK, false);
@@ -163,17 +163,17 @@ final class PanelView extends View {
     private void cpuRows(Canvas c) {
         boolean inst = !frame.instructions.isEmpty();
         float edge = inst ? 182 : 223;
-        label(c, "核", 68, 84, 106, 8.7f, FAINT, true);
-        label(c, "MHz", 85, 119, 106, 8.7f, FAINT, true);
-        label(c, "负载", 122, edge, 106, 8.7f, FAINT, true);
-        if (inst) label(c, "M 指令/s", 184, 223, 106, 8.5f, FAINT, true);
-        if (frame.cores.isEmpty()) label(c, "逐核数据不可用", 70, 222, 169, 10, FAINT, false);
+        label(c, "核", 68, 84, 76, 8.7f, FAINT, true);
+        label(c, "MHz", 85, 119, 76, 8.7f, FAINT, true);
+        label(c, "负载", 122, edge, 76, 8.7f, FAINT, true);
+        if (inst) label(c, "M 指令/s", 184, 223, 76, 8.5f, FAINT, true);
+        if (frame.cores.isEmpty()) label(c, "逐核数据不可用", 70, 222, 143, 10, FAINT, false);
         int index = 0;
-        float row = frame.cores.size() > 8 ? 14 : 112f / Math.max(1, frame.cores.size());
+        float row = frame.cores.size() > 8 ? 14 : 120f / Math.max(1, frame.cores.size());
         String policy = null;
         boolean alternate = false;
         for (CpuDiagnostics.Core core : frame.cores.values()) {
-            float y = 114 + (index++ + .5f) * row;
+            float y = 84 + (index++ + .5f) * row;
             if (policy != null && !policy.equals(core.policy)) alternate = !alternate;
             policy = core.policy;
             int color = alternate ? BLUE : MINT;

@@ -29,8 +29,6 @@ import android.widget.Toast;
 public class MainActivity extends Activity {
     private TextView status;
     private TextView ftpStatus;
-    private Button micToggle;
-    private final MicSetup micSetup = new MicSetup(this, this::updateMicButton);
     private LinearLayout panelOptions;
     private Button tempMode, fullMode, panelMode;
     private EditText ftpPort;
@@ -57,19 +55,6 @@ public class MainActivity extends Activity {
         super.onResume();
         updateStatus();
         updateFtpStatus();
-    }
-
-    @Override public void onWindowFocusChanged(boolean focused) {
-        super.onWindowFocusChanged(focused);
-        if (focused) {
-            micSetup.whenVisible();
-            updateMicButton();
-        }
-    }
-
-    @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
-        super.onRequestPermissionsResult(code, permissions, results);
-        micSetup.onPermission(code, results);
     }
 
     private View buildUi() {
@@ -166,28 +151,19 @@ public class MainActivity extends Activity {
         stop.setOnClickListener(v -> stopService(new Intent(this, OverlayMonitorService.class)));
         root.addView(stop, buttonLp());
 
-        root.addView(sectionTitle("悬浮话筒 · AI 语音助手"), new LinearLayout.LayoutParams(-1, -2));
+        root.addView(sectionTitle("融合仪表 · 对话与朗读"), new LinearLayout.LayoutParams(-1, -2));
         LinearLayout voiceRow = new LinearLayout(this);
         Button voiceSettings = makeButton("语音与 API 设置");
         voiceSettings.setTextSize(14);
         voiceSettings.setOnClickListener(v -> startActivity(new Intent(this, VoiceSettingsActivity.class)));
         voiceRow.addView(voiceSettings, weightedButton());
-        micToggle = makeButton("开启悬浮话筒");
-        micToggle.setTextSize(14);
-        micToggle.setOnClickListener(v -> {
-            if (MicOverlayService.running) {
-                stopService(new Intent(this, MicOverlayService.class));
-            } else if (!VoiceStore.configured(this)) {
-                startActivity(new Intent(this, VoiceSettingsActivity.class));
-            } else {
-                micSetup.enable();
-            }
-            micToggle.postDelayed(this::updateMicButton, 400);
-        });
-        voiceRow.addView(micToggle, weightedButton());
+        Button history = makeButton("对话记录");
+        history.setTextSize(14);
+        history.setOnClickListener(v -> startActivity(new Intent(this, ChatHistoryActivity.class)));
+        voiceRow.addView(history, weightedButton());
         root.addView(voiceRow, new LinearLayout.LayoutParams(-1, -2));
         TextView voiceHint = new TextView(this);
-        voiceHint.setText("点一下话筒直接说，停顿自动发送并朗读。红色收音，蓝色等待，绿色声波播报。再点可结束收音或打断，长按隐藏。");
+        voiceHint.setText("展开融合仪表，用系统输入法输入问题，点「语音发送」后自动朗读回答。对话记录支持查看、导入、导出和清空。");
         voiceHint.setTextSize(13);
         voiceHint.setTextColor(Color.DKGRAY);
         root.addView(voiceHint, new LinearLayout.LayoutParams(-1, -2));
@@ -474,12 +450,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void updateMicButton() {
-        if (micToggle != null) micToggle.setText(MicOverlayService.running ? "关闭悬浮话筒" : "开启悬浮话筒");
-    }
-
     private void updateStatus() {
-        updateMicButton();
         if (status == null || bridge == null) return;
         RedMagicBridgeReader.State s = bridge.read();
         String rmState = (!s.fileExists || s.stale || s.fanRpm < 0) ? "无实时数据" : "实时数据 ✓";

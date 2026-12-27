@@ -98,31 +98,6 @@ public class VoiceApiTest {
         assertFalse(VoiceApi.HTTP.retryOnConnectionFailure());
     }
 
-    @Test public void asrMultipart() throws Exception {
-        p.asr = VoiceProfile.COMPAT;
-        data = "{\"text\":\"听见了\"}";
-        assertEquals("听见了", api().transcribe(new byte[]{1,2,3}));
-        assertEquals("/v1/audio/transcriptions", sent.get().url().encodedPath());
-        assertTrue(body().contains("question.wav"));
-        assertTrue(body().contains(p.asrModel));
-    }
-
-    @Test public void doubaoAsrWithLegacyAndNewKeys() throws Exception {
-        p.asr = VoiceProfile.DOUBAO;
-        p.douKey = "test-dou";
-        data = "{\"result\":{\"text\":\"已识别\"}}";
-        assertEquals("已识别", api().transcribe(new byte[]{1,2,3}));
-        assertEquals("test-dou", sent.get().header("X-Api-Key"));
-        assertEquals("volc.bigasr.auc_turbo", sent.get().header("X-Api-Resource-Id"));
-        assertEquals("AQID", new JSONObject(body()).getJSONObject("audio").getString("data"));
-        assertNull(sent.get().header("Authorization"));
-        p.douApp = "555";
-        api().transcribe(new byte[]{1});
-        assertEquals("555", sent.get().header("X-Api-App-Key"));
-        assertEquals("test-dou", sent.get().header("X-Api-Access-Key"));
-        assertNull(sent.get().header("X-Api-Key"));
-    }
-
     @Test public void doubaoChunkedSpeech() throws Exception {
         p.tts = VoiceProfile.DOUBAO;
         p.douKey = "test-dou";
@@ -168,37 +143,25 @@ public class VoiceApiTest {
         assertEquals("audio", response.getJSONArray("output_modalities").getString(0));
     }
 
-    @Test public void failedRecognitionIsNotAQuestion() throws Exception {
-        for (String text : new String[]{"语音识别失败", " 语音识别失败，请重试！", "识别失败（5）", "Speech recognition failed.",
-                "系统识别未成功（5）", "", "。。。", "\u200b"}) {
+    @Test public void typedTextIsNotAnAsrResult() throws Exception {
+        for (String text : new String[]{"", "  ", "　", "\u200b", "a".repeat(5001)}) {
             assertThrows(VoiceApi.Failure.class, () -> api().chat(text, Collections.emptyList()));
             assertNull(sent.get());
         }
-        assertTrue(VoiceInput.valid("为什么语音识别失败？"));
-        assertTrue(VoiceInput.valid("语音识别失败怎么办"));
-        assertEquals("", VoiceInput.best(null));
-        assertEquals("今天天气", VoiceInput.best(java.util.Arrays.asList(null, "语音识别失败", " 今天天气 ")));
+        data = "{\"output_text\":\"回答\"}";
+        assertEquals("回答", api().chat("语音识别失败", Collections.emptyList()));
+        assertEquals("/v1/chat/completions", sent.get().url().encodedPath());
+        assertTrue(body().contains("语音识别失败"));
     }
 
-    @Test public void rejectBadTranscriptBeforeChat() throws Exception {
-        for (String result : new String[]{"{}", "{\"text\":null}", "{\"text\":false}", "{\"text\":\"语音识别失败\"}"}) {
-            data = result;
-            assertThrows(VoiceApi.Failure.class, () -> api().transcribe(new byte[]{1,2}));
-            assertEquals("/v1/audio/transcriptions", sent.get().url().encodedPath());
-        }
-        p.asr = VoiceProfile.DOUBAO;
-        p.douKey = "fake";
-        data = "{\"result\":{\"text\":\"语音识别失败\"}}";
-        assertThrows(VoiceApi.Failure.class, () -> api().transcribe(new byte[]{1}));
-    }
-
-    @Test public void storedSystemInputNeverUploadsAudio() throws Exception {
-        assertEquals(VoiceProfile.COMPAT, p.asr);
-        p.asr = VoiceProfile.SYSTEM;
-        VoiceProfile saved = new VoiceProfile(p.json());
-        assertEquals(VoiceProfile.SYSTEM, saved.asr);
-        assertThrows(VoiceApi.Failure.class, () -> api().transcribe(new byte[]{1,2}));
-        assertNull(sent.get());
+    @Test public void upgradeKeepsChatAndSpeechAndDropsLegacyAsr() throws Exception {
+        p.key = "abc";
+        VoiceProfile saved = new VoiceProfile(p.json().put("asr", VoiceProfile.DOUBAO).put("asrModel", "old"));
+        saved.validate();
+        assertEquals(p.key, saved.key);
+        assertEquals(p.tts, saved.tts);
+        assertFalse(saved.json().has("asr"));
+        assertFalse(saved.json().has("asrModel"));
     }
 
     @Test public void chunkBreaksDoNotSplitEmojiOrLoseWords() {

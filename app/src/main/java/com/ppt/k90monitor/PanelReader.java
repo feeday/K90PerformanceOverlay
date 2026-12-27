@@ -26,8 +26,8 @@ final class PanelReader {
         final MetricReader.Snapshot metrics;
         final Map<Integer, CpuDiagnostics.Core> cores = new TreeMap<>();
         final Map<Integer, Float> loads = new HashMap<>(), instructions = new HashMap<>();
-        float swap = Float.NaN, ddrC = Float.NaN, ddrMHz = Float.NaN, fps = Float.NaN;
-        long gpuBytes = -1;
+        float ddrC = Float.NaN, ddrMHz = Float.NaN, fps = Float.NaN;
+        String fpsHint = "—";
         double readBps = Double.NaN, writeBps = Double.NaN;
         String storage = "I/O";
         Frame(MetricReader.Snapshot metrics) { this.metrics = metrics; }
@@ -43,7 +43,10 @@ final class PanelReader {
             root.at = extra.at;
             root.values.putAll(extra.nodes);
             root.state = "ROOT";
-            if (now - extra.at <= 2500) frame.fps = extra.fps;
+            if (now - extra.at <= 2500) {
+                frame.fps = extra.fps;
+                frame.fpsHint = extra.fpsHint;
+            }
             frame.instructions.putAll(extra.inst);
             supplement(s, root.values);
         } else {
@@ -61,8 +64,6 @@ final class PanelReader {
             if (name.contains("ddr") || name.contains("dram")) frame.ddrC = hotter(frame.ddrC, z.temp);
         }
         sampleCpu(frame, hw.cores, extra, now, reader);
-        frame.swap = readSwap(extra);
-        frame.gpuBytes = PanelCounters.number(CpuDiagnostics.value(PanelRoot.GMEM, root));
         for (String node : new String[]{PanelRoot.DMC, PanelRoot.MCCC}) {
             long hz = PanelCounters.number(CpuDiagnostics.value(node, root));
             if (hz >= 1_000_000L && hz <= 20_000_000_000L) {
@@ -164,20 +165,6 @@ final class PanelReader {
             sum += us;
         }
         return sum;
-    }
-
-    private static float readSwap(PanelRoot.Sample extra) {
-        long total = -1, free = -1;
-        try (BufferedReader in = new BufferedReader(new FileReader("/proc/meminfo"))) {
-            String line;
-            while ((line = in.readLine()) != null) {
-                if (line.startsWith("SwapTotal:")) total = PanelRoot.Sample.kib(line);
-                if (line.startsWith("SwapFree:")) free = PanelRoot.Sample.kib(line);
-                if (total >= 0 && free >= 0) break;
-            }
-        } catch (IOException | SecurityException ignored) { }
-        if ((total < 0 || free < 0) && extra != null) return PanelCounters.swap(extra.swapTotal, extra.swapFree);
-        return PanelCounters.swap(total, free);
     }
 
     private void sampleDisk(Frame frame, PanelRoot.Sample extra, long now) {

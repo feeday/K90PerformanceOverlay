@@ -3,7 +3,8 @@ package com.ppt.k90monitor;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.os.Bundle;
-import android.speech.SpeechRecognizer;
+import android.net.Uri;
+import android.provider.Settings;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.Voice;
 import android.text.Editable;
@@ -28,16 +29,16 @@ import java.util.Set;
 import static com.ppt.k90monitor.VoiceProfile.*;
 
 public final class VoiceSettingsActivity extends UiKit {
-    private EditText base, key, model, prompt, audioBase, audioKey, asrModel, speechModel, voice;
+    private EditText base, key, model, prompt, audioBase, audioKey, speechModel, voice;
     private EditText liveModel, liveVoice, douApp, douKey, speaker, resource;
-    private Spinner asr, tts;
-    private LinearLayout proxy, audio, recognition, compatible, realtime, dou, douTone, local;
+    private Spinner tts;
+    private LinearLayout proxy, audio, compatible, realtime, dou, local;
     private TextView localName;
     private SeekBar speed, pitch;
     private String systemVoice;
     private TextToSpeech engine;
-    private final MicSetup micSetup = new MicSetup(this, this::refreshMic);
-    private TextView micInfo, previewStatus, sampleReply;
+    private boolean pendingPanel;
+    private TextView previewStatus, sampleReply;
     private EditText sample;
     private VoiceSession preview;
     private Button audition;
@@ -53,8 +54,8 @@ public final class VoiceSettingsActivity extends UiKit {
             toast("无法解密旧配置，请清除后重新填写密钥。");
         }
         LinearLayout root = column();
-        text(root, "悬浮话筒", 22);
-        micInfo = text(root, "", 13);
+        text(root, "融合仪表 · 对话与朗读", 21);
+        text(root, "用系统输入法提问，点「语音发送」后自动朗读。无需录音权限。", 13);
         ScrollView scroll = new ScrollView(this);
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         LinearLayout form = section(scroll);
@@ -74,15 +75,8 @@ public final class VoiceSettingsActivity extends UiKit {
         prompt.setSingleLine(false);
         prompt.setMaxLines(4);
 
-        text(form, "输入与回复", 17);
-        text(form, "点击悬浮话筒即开始本次录音。使用云端输入时，录音会发给下方选择的转写服务。", 13);
-        asr = choices(form, new String[]{"输入 · 手机系统识别", "输入 · OpenAI 兼容转写", "输入 · 豆包极速识别"}, p.asr);
+        text(form, "朗读方式", 17);
         tts = choices(form, new String[]{"回复 · 手机系统朗读", "回复 · 第三方兼容语音 API", "回复 · 豆包语音", "回复 · OpenAI Realtime"}, p.tts);
-        text(form, "遇到系统识别错误 5，选「OpenAI 兼容转写」或「豆包极速识别」。仅支持文字聊天的代理需要另配语音服务。", 13);
-        try {
-            if (!SpeechRecognizer.isRecognitionAvailable(this))
-                text(form, "未检测到默认识别服务，建议使用 API 转写。", 13).setTextColor(0xff9b4c12);
-        } catch (RuntimeException ignored) { }
         local = section(form);
         systemVoice = p.systemVoice;
         localName = text(local, "", 13);
@@ -95,9 +89,6 @@ public final class VoiceSettingsActivity extends UiKit {
         text(audio, "下两项留空时复用对话地址和密钥。切换到独立语音服务时请填该服务的地址和密钥。", 13);
         audioBase = field(audio, "语音 API 地址（可选）", p.audioBase);
         audioKey = secret(audio, "独立语音 API Key（可选）", p.audioKey);
-        recognition = section(audio);
-        asrModel = field(recognition, "转写模型", p.asrModel);
-        text(recognition, "需要支持 /audio/transcriptions。OpenAI 可用 gpt-transcribe，第三方请按实际支持的模型填写，例如 whisper-1。", 13);
         compatible = section(audio);
         text(compatible, "适用于提供 /audio/speech 的代理。OpenAI 官方语音建议选 Realtime。", 13);
         speechModel = field(compatible, "语音模型", p.speechModel);
@@ -109,19 +100,20 @@ public final class VoiceSettingsActivity extends UiKit {
 
         dou = section(form);
         text(dou, "豆包语音", 16);
-        text(dou, "新版只填豆包语音 API Key。旧版填写 Access Token 和 App ID。识别与合成需分别开通，极速识别仅适用于已开通的账号。", 13);
+        text(dou, "新版只填豆包语音 API Key。旧版填写 Access Token 和 App ID。请使用已开通合成服务的账号。", 13);
         douKey = secret(dou, "语音 API Key 或旧版 Access Token", p.douKey);
         douApp = field(dou, "旧版 App ID（新版留空）", p.douApp);
-        douTone = section(dou);
-        speaker = field(douTone, "音色 ID", p.speaker);
-        resource = field(douTone, "语音资源 ID", p.resource);
-        action(douTone, "恢复豆包默认音色", false, v -> {
+        speaker = field(dou, "音色 ID", p.speaker);
+        resource = field(dou, "语音资源 ID", p.resource);
+        action(dou, "恢复豆包默认音色", false, v -> {
             speaker.setText(DEFAULT_DOU);
             resource.setText("seed-tts-2.0");
         });
         speed = slider(form, "语速", p.speed);
-        text(form, "点击话筒才收音。系统语音由本机引擎处理，可能联网。API 转写发送录音，对话发送文字及本次最多 4 轮上下文，云端播报发送回复文字。声音由 AI 合成。请只使用可信服务，调用可能产生费用。", 13);
-        text(form, "文字测试（可选）", 16);
+        text(form, "仪表对话按服务地址和密钥分开保存。每次提问最多附带最近 8 轮。系统朗读可能联网，云端朗读仅接收回复文字。请使用可信服务，调用可能产生费用。", 13);
+        action(form, "查看或管理已保存的对话记录", false,
+                v -> startActivity(new Intent(this, ChatHistoryActivity.class)));
+        text(form, "文字测试（不计入对话记录）", 16);
         sample = input(form, "输入问题，点下方按钮试用对话和朗读", "");
         sample.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
         action(form, "保存并发送测试问题", false, v -> {
@@ -132,10 +124,10 @@ public final class VoiceSettingsActivity extends UiKit {
         sampleReply = text(form, "", 14);
         sampleReply.setTextIsSelectable(true);
         sampleReply.setSaveEnabled(false);
-        action(form, "清除语音设置与密钥", false, v -> new AlertDialog.Builder(this)
-                .setMessage("删除本机保存的语音设置和全部 API 密钥？")
+        action(form, "清除设置、密钥和所有对话记录", false, v -> new AlertDialog.Builder(this)
+                .setMessage("将删除本机所有对话记录、语音设置和 API 密钥。确认清除？")
                 .setNegativeButton("取消", null).setPositiveButton("清除", (dialog, which) -> {
-                    stopService(new Intent(this, MicOverlayService.class));
+                    stopPreview();
                     VoiceStore.clear(this);
                     finish();
                 }).show());
@@ -153,7 +145,6 @@ public final class VoiceSettingsActivity extends UiKit {
             @Override public void onItemSelected(AdapterView<?> v, View child, int position, long id) { sync(); }
             @Override public void onNothingSelected(AdapterView<?> v) { }
         };
-        asr.setOnItemSelectedListener(listener);
         tts.setOnItemSelectedListener(listener);
         sync();
         previewStatus = text(root, "", 13);
@@ -164,9 +155,9 @@ public final class VoiceSettingsActivity extends UiKit {
             if (playing) stopPreview();
             else tryVoice("");
         });
-        action(actions, "保存并开启", true, v -> {
+        action(actions, "开启仪表", true, v -> {
             stopPreview();
-            if (save()) micSetup.enable();
+            if (save()) openPanel();
         });
         setContentView(root);
     }
@@ -185,37 +176,37 @@ public final class VoiceSettingsActivity extends UiKit {
     }
 
     private void sync() {
-        int input = asr.getSelectedItemPosition(), output = tts.getSelectedItemPosition();
-        visible(audio, input == COMPAT || output == COMPAT || output == REALTIME);
-        visible(recognition, input == COMPAT);
+        int output = tts.getSelectedItemPosition();
+        visible(audio, output == COMPAT || output == REALTIME);
         visible(compatible, output == COMPAT);
         visible(realtime, output == REALTIME);
-        visible(dou, input == DOUBAO || output == DOUBAO);
-        visible(douTone, output == DOUBAO);
+        visible(dou, output == DOUBAO);
         visible(local, output == SYSTEM);
     }
 
-    private void refreshMic() {
-        if (isDestroyed() || isFinishing() || micInfo == null) return;
-        String error = MicOverlayService.lastError;
-        String status = MicOverlayService.running ? "已开启 · 轻触话筒直接说话，停顿自动发送" : "首次开启需授权悬浮窗和麦克风，待机不收音";
-        micInfo.setText(error.isEmpty() ? status : "上次提示 · " + error);
-        micInfo.setTextColor(error.isEmpty() ? TEAL : 0xff9b4c12);
+    private void openPanel() {
+        try {
+            if (!Settings.canDrawOverlays(this)) {
+                pendingPanel = true;
+                startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())));
+                return;
+            }
+            getSharedPreferences(OverlayMonitorService.PREFS, MODE_PRIVATE).edit()
+                    .putString(OverlayMonitorService.KEY_MODE, OverlayMonitorService.MODE_PANEL).apply();
+            startForegroundService(new Intent(this, OverlayMonitorService.class).setAction(OverlayMonitorService.EXPAND));
+            finish();
+        } catch (RuntimeException e) {
+            pendingPanel = false;
+            toast("设置已保存。请在首页授权悬浮窗后开启融合仪表。");
+        }
     }
 
     @Override protected void onResume() {
         super.onResume();
-        refreshMic();
-    }
-
-    @Override public void onWindowFocusChanged(boolean focused) {
-        super.onWindowFocusChanged(focused);
-        if (focused) micSetup.whenVisible();
-    }
-
-    @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
-        super.onRequestPermissionsResult(code, permissions, results);
-        micSetup.onPermission(code, results);
+        if (!pendingPanel) return;
+        pendingPanel = false;
+        if (Settings.canDrawOverlays(this)) openPanel();
+        else toast("设置已保存，开启融合仪表还需悬浮窗权限。");
     }
 
     private void stopPreview() {
@@ -252,22 +243,15 @@ public final class VoiceSettingsActivity extends UiKit {
     private boolean save() {
         VoiceProfile p = new VoiceProfile();
         p.base = val(base); p.model = val(model); p.key = val(key); p.prompt = val(prompt);
-        p.asr = asr.getSelectedItemPosition(); p.tts = tts.getSelectedItemPosition();
+        p.tts = tts.getSelectedItemPosition();
         p.audioBase = val(audioBase); p.audioKey = val(audioKey);
-        p.asrModel = val(asrModel); p.speechModel = val(speechModel); p.voice = val(voice);
+        p.speechModel = val(speechModel); p.voice = val(voice);
         p.liveModel = val(liveModel); p.liveVoice = val(liveVoice);
         p.douKey = val(douKey); p.douApp = val(douApp);
         p.speaker = val(speaker); p.resource = val(resource); p.systemVoice = systemVoice;
         p.speed = speed.getProgress() + 60; p.pitch = pitch.getProgress() + 60;
         try {
             VoiceStore.save(this, p);
-            MicOverlayService.lastError = "";
-            if (MicOverlayService.running) {
-                // Replace the whole session so credentials and conversation never cross providers.
-                try { startService(new Intent(this, MicOverlayService.class)); }
-                catch (RuntimeException e) { stopService(new Intent(this, MicOverlayService.class)); }
-            }
-            refreshMic();
             return true;
         }
         catch (IllegalArgumentException e) { toast(e.getMessage()); }

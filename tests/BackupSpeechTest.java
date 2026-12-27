@@ -60,23 +60,10 @@ public class BackupSpeechTest {
             Files.deleteIfExists(a); Files.deleteIfExists(b); Files.deleteIfExists(dir);
         }
 
-        SpeechAudio detector = new SpeechAudio();
-        short[] quiet = new short[320], speech = new short[320];
-        Arrays.fill(speech, (short) 4200);
-        for (int i = 0; i < 20; i++) check(!detector.feed(speech,320));
-        check(detector.heard());
-        for (int i = 0; i < 64; i++) check(!detector.feed(quiet,320));
-        check(detector.feed(quiet,320));
-        detector = new SpeechAudio();
-        for (int i = 0; i < 499; i++) check(!detector.feed(quiet,320));
-        check(detector.feed(quiet,320) && !detector.heard());
-        detector = new SpeechAudio();
-        for (int i = 0; i < 2249; i++) check(!detector.feed(speech,320));
-        check(detector.feed(speech,320));
-        byte[] wav = SpeechAudio.wav(new byte[32000], 16000);
+        byte[] wav = SpeechAudio.wav(new byte[48000], 24000);
         ByteBuffer header = ByteBuffer.wrap(wav).order(ByteOrder.LITTLE_ENDIAN);
-        check(wav.length == 32044 && header.getInt(4) == 32036 && header.getInt(24) == 16000
-                && header.getInt(28) == 32000 && header.getShort(34) == 16 && header.getInt(40) == 32000);
-        System.out.println("PASS: single APK exact bytes, APKS, grouped ZIP, cancellation, WAV, silence and speech limits");
+        check(wav.length == 48044 && header.getInt(4) == 48036 && header.getInt(24) == 24000
+                && header.getInt(28) == 48000 && header.getShort(34) == 16 && header.getInt(40) == 48000);
+        System.out.println("PASS: single APK exact bytes, APKS, grouped ZIP, cancellation, 24 kHz playback WAV");
     }
 }

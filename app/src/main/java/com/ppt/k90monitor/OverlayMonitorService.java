@@ -5,7 +5,9 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.IntentFilter;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
@@ -39,6 +41,7 @@ public class OverlayMonitorService extends Service {
     public static final String MODE_FULL = "full";
 
     static final String MODE_PANEL = "dashboard";
+    static final String EXPAND = "com.ppt.k90monitor.EXPAND";
     static final String KEY_ROOT = "dashboard_su";
     static final String KEY_ZOOM = "dashboard_zoom";
 
@@ -71,6 +74,15 @@ public class OverlayMonitorService extends Service {
     private final PanelRoot panelRoot = new PanelRoot(SystemClock::elapsedRealtime);
     private final PanelReader panelReader = new PanelReader();
     private PanelView panel;
+    private PanelChat chat;
+    private final SharedPreferences.OnSharedPreferenceChangeListener voiceListener = (settings, key) -> {
+        if (!destroyed && chat != null && (key == null || VoiceStore.REVISION.equals(key))) chat.reset();
+    };
+    private final BroadcastReceiver screenOff = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            if (chat != null && Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) chat.reset();
+        }
+    };
     private PanelReader.Frame panelFrame;
     private RedMagicBridgeReader.State panelCooler;
     private NetworkDisplayReader.State panelNet;
@@ -79,6 +91,7 @@ public class OverlayMonitorService extends Service {
     private int oldFreeX, oldFreeY, panelWidth, panelHeight, revision;
     private final SharedPreferences.OnSharedPreferenceChangeListener modeListener = (settings, key) -> {
         if (destroyed) return;
+        if (KEY_MODE.equals(key) && !MODE_PANEL.equals(displayMode(settings)) && chat != null) chat.reset();
         if (KEY_ROOT.equals(key) || KEY_MODE.equals(key)) {
             revision++;
             configurePanelRoot();
@@ -163,6 +176,10 @@ public class OverlayMonitorService extends Service {
         }
         showOverlay();
         prefs.registerOnSharedPreferenceChangeListener(modeListener);
+        VoiceStore.prefs(this).registerOnSharedPreferenceChangeListener(voiceListener);
+        IntentFilter off = new IntentFilter(Intent.ACTION_SCREEN_OFF);
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(screenOff, off, RECEIVER_NOT_EXPORTED);
+        else registerReceiver(screenOff, off);
         configurePanelRoot();
         handler.post(tick);
     }
@@ -171,6 +188,10 @@ public class OverlayMonitorService extends Service {
         if (intent != null && "STOP".equals(intent.getAction())) {
             stopSelf();
             return START_NOT_STICKY;
+        }
+        if (intent != null && EXPAND.equals(intent.getAction())) {
+            folded = false;
+            fitPanel();
         }
         return START_STICKY;
     }
@@ -189,6 +210,8 @@ public class OverlayMonitorService extends Service {
 
         panel = new PanelView(this);
         box.addView(panel, new LinearLayout.LayoutParams(-2, -2));
+        chat = new PanelChat(this, this::focusChat);
+        box.addView(chat, new LinearLayout.LayoutParams(-1, -2));
         text = new TextView(this);
         text.setText("正在读取…");
         text.setTextColor(Color.WHITE);
@@ -242,6 +265,7 @@ public class OverlayMonitorService extends Service {
         box.setOnTouchListener(new DragTouchListener());
         box.setOnClickListener(v -> {
             if (panelFrame == null) return;
+            if (chat.editing()) { chat.finishEditing(); return; }
             folded = !folded;
             fitPanel();
         });
@@ -250,6 +274,20 @@ public class OverlayMonitorService extends Service {
         if (MODE_TEMP.equals(displayMode(prefs)) && dockEnabled(prefs)) box.setVisibility(View.GONE);
         windowManager.addView(overlay, lp);
         updateFtpUi();
+    }
+
+    private void focusChat(boolean editing) {
+        if (destroyed) return;
+        // Outside touches must still reach the game. Release keyboard focus as soon as editing ends.
+        int outside = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH;
+        if (editing) {
+            lp.flags = (lp.flags & ~WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) | outside;
+            lp.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE;
+        } else {
+            lp.flags = (lp.flags & ~outside) | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+            lp.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_UNSPECIFIED;
+        }
+        fitPanel();
     }
 
     private void updateMetrics(MetricReader.Snapshot s, RedMagicBridgeReader.State r, NetworkDisplayReader.State n) {
@@ -315,9 +353,15 @@ public class OverlayMonitorService extends Service {
             overlay.setVisibility(View.VISIBLE);
             text.setVisibility(View.GONE);
             panel.setVisibility(View.VISIBLE);
+            ((LinearLayout) overlay).setGravity(Gravity.CENTER_HORIZONTAL);
             footer.setPadding(dp(10), 0, dp(4), dp(3));
             ftpInfo.setPadding(dp(10), dp(3), dp(4), dp(2));
-            close.setText("轻触仪表收起 · 长按关闭");
+            close.setText("轻触收起 · 长按关闭");
+            close.setSingleLine(true);
+            close.setAutoSizeTextTypeUniformWithConfiguration(7, 10, 1, android.util.TypedValue.COMPLEX_UNIT_DIP);
+            footer.setGravity(Gravity.CENTER_VERTICAL);
+            close.setLayoutParams(new LinearLayout.LayoutParams(0, dp(22), 1));
+            footer.getLayoutParams().width = -1;
         }
         panelFrame = frame;
         panelAccess = access;
@@ -328,11 +372,15 @@ public class OverlayMonitorService extends Service {
     }
 
     private void leavePanel() {
+        chat.reset();
+        chat.setVisibility(View.GONE);
         panelFrame = null;
         panelCooler = null;
         panelNet = null;
         panelDragging = folded = false;
         lp.flags |= WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS;
+        lp.width = WindowManager.LayoutParams.WRAP_CONTENT;
+        ((LinearLayout) overlay).setGravity(Gravity.START);
         lp.x = oldFreeX;
         lp.y = oldFreeY;
         ((GradientDrawable) overlay.getBackground()).setColor(0xD91B1B1B);
@@ -341,6 +389,10 @@ public class OverlayMonitorService extends Service {
         footer.setPadding(0, dp(4), 0, 0);
         ftpInfo.setPadding(0, dp(5), 0, 0);
         ftpInfo.setMaxWidth(Integer.MAX_VALUE);
+        close.setAutoSizeTextTypeWithDefaults(TextView.AUTO_SIZE_TEXT_TYPE_NONE);
+        close.setTextSize(9);
+        close.setLayoutParams(new LinearLayout.LayoutParams(-2, -2));
+        footer.getLayoutParams().width = -2;
         close.setText("长按关闭");
         updateWindow();
     }
@@ -358,24 +410,30 @@ public class OverlayMonitorService extends Service {
                 panelHeight = metrics.getBounds().height() - safe.top - safe.bottom;
             } catch (RuntimeException ignored) { }
         }
-        footer.setVisibility(folded ? View.GONE : View.VISIBLE);
-        ftpInfo.setVisibility(!folded && FtpServerService.isRunning() ? View.VISIBLE : View.GONE);
+        // Temporarily use the compact rings above the keyboard, without changing the saved fold or position.
+        boolean typing = chat.editing();
+        boolean compactPanel = folded || typing;
+        chat.setVisibility(folded ? View.GONE : View.VISIBLE);
+        footer.setVisibility(compactPanel ? View.GONE : View.VISIBLE);
+        ftpInfo.setVisibility(!compactPanel && FtpServerService.isRunning() ? View.VISIBLE : View.GONE);
         int zoom = prefs.getInt(KEY_ZOOM, 90);
         int width = Math.max(1, Math.min(panelWidth - dp(6), dp(232) * zoom / 100));
+        lp.width = width;
         ftpInfo.setMaxWidth(width);
-        int atMost = View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.AT_MOST);
+        int exact = View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY);
         int height = panelHeight - dp(6);
-        for (View part : new View[]{footer, ftpInfo}) {
+        for (View part : new View[]{chat, footer, ftpInfo}) {
             if (part.getVisibility() == View.GONE) continue;
-            part.measure(atMost, View.MeasureSpec.UNSPECIFIED);
+            part.measure(exact, View.MeasureSpec.UNSPECIFIED);
             height -= part.getMeasuredHeight();
         }
-        panel.update(panelFrame, panelCooler, panelNet, panelAccess, folded, zoom, width, Math.max(1, height));
-        overlay.measure(atMost, View.MeasureSpec.UNSPECIFIED);
+        panel.update(panelFrame, panelCooler, panelNet, panelAccess, compactPanel, zoom, width, Math.max(1, height));
+        overlay.measure(exact, View.MeasureSpec.UNSPECIFIED);
         if (!panelDragging) {
             String key = panelPositionKey();
             lp.x = Math.round(prefs.getFloat(key + "x", .96f) * (panelWidth - overlay.getMeasuredWidth()));
             lp.y = Math.round(prefs.getFloat(key + "y", .16f) * (panelHeight - overlay.getMeasuredHeight()));
+            if (typing) lp.y = Math.min(lp.y, dp(6));
         }
         clampPanel();
         updateWindow();
@@ -443,7 +501,7 @@ public class OverlayMonitorService extends Service {
                 String addr = "ftp://" + FtpServerService.getLanIp() + ":" + port;
                 ftpInfo.setText(addr + "\n连接 " + FtpServerService.getActiveConnections()
                         + "  ↓" + speed(ftpDownBps) + "  ↑" + speed(ftpUpBps));
-                ftpInfo.setVisibility(panelFrame != null && folded ? View.GONE : View.VISIBLE);
+                ftpInfo.setVisibility(panelFrame != null && (folded || chat.editing()) ? View.GONE : View.VISIBLE);
             }
         } else {
             ftpToggle.setText("FTP:关");
@@ -608,6 +666,11 @@ public class OverlayMonitorService extends Service {
     @Override public void onDestroy() {
         destroyed = true;
         prefs.unregisterOnSharedPreferenceChangeListener(modeListener);
+        VoiceStore.prefs(this).unregisterOnSharedPreferenceChangeListener(voiceListener);
+        if (chat != null) {
+            unregisterReceiver(screenOff);
+            chat.reset();
+        }
         panelRoot.close();
         resetDock();
         sampler.shutdownNow();
@@ -631,6 +694,9 @@ public class OverlayMonitorService extends Service {
         @Override public boolean onTouch(View v, MotionEvent e) {
             if (destroyed || (v != overlay && dock == null)) return false;
             switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_OUTSIDE:
+                    chat.finishEditing();
+                    return true;
                 case MotionEvent.ACTION_DOWN:
                     downRawX = e.getRawX(); downRawY = e.getRawY();
                     downX = lp.x; downY = lp.y;
@@ -660,7 +726,7 @@ public class OverlayMonitorService extends Service {
                     else if (!moved && panelFrame != null && v == overlay) v.performClick();
                     if (panelDragging) {
                         panelDragging = false;
-                        savePanelPosition();
+                        if (!chat.editing()) savePanelPosition();
                     }
                     if (moved && dock != null) {
                         draggingOut = false;

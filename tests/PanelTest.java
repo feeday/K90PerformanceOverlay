@@ -67,8 +67,6 @@ public final class PanelTest {
         near(PanelCounters.power(4.3f, -1000000), -4.3, "discharge");
         near(PanelCounters.power(4.2f, 500000), 2.1, "charge");
         check(Float.isNaN(PanelCounters.power(4.2f, Integer.MIN_VALUE)), "unavailable current");
-        near(PanelCounters.swap(1000, 420), 58, "swap");
-        check(Float.isNaN(PanelCounters.swap(0, 0)), "no swap");
     }
 
     private static void testFrames() {
@@ -84,13 +82,52 @@ public final class PanelTest {
                 .get(7), 1248, "M instructions/sec");
     }
 
+    private static void testLayerSelection() throws Exception {
+        // Run only the frame query with a local fake dumpsys. No su, device or real names.
+        String stub = """
+                dumpsys() {
+                  case "$3 $4" in
+                    "window displays") echo 'mCurrentFocus=null';;
+                    "activity activities") echo 'topResumedActivity=ActivityRecord{aa u10 game.test/.Play t3}';;
+                    "SurfaceFlinger --list")
+                      echo 'RequestedLayerState{SurfaceView[game.test/.Play](BLAST)#42 parentId=8 z=1}'
+                      echo 'SurfaceView[game.test/.Stale](BLAST)#51'
+                      echo 'SurfaceView[another.game.test/.Play](BLAST)#54'
+                      echo 'Background for SurfaceView[game.test/.Play](BLAST)#55'
+                      echo 'game.test/.Play#60';;
+                    "SurfaceFlinger --latency")
+                      echo 8333333
+                      case "$5" in
+                        'SurfaceView[game.test/.Stale](BLAST)#51') echo '0 0 0';;
+                        'SurfaceView[game.test/.Play](BLAST)#42')
+                          echo '10 1900000000 3'; echo '20 1950000000 4'; echo '30 2000000000 5';;
+                        'game.test/.Play#60')
+                          echo '10 1910000000 3'; echo '20 1940000000 4'; echo '30 1990000000 5';;
+                        *) echo '1 1 1';;
+                      esac;;
+                  esac
+                }
+                """;
+        Process fake = new ProcessBuilder("sh", "-c", stub + PanelRoot.FRAME_SCRIPT).start();
+        List<String> output = new java.io.BufferedReader(new java.io.InputStreamReader(fake.getInputStream()))
+                .lines().toList();
+        check(fake.waitFor() == 0 && !output.contains("F|1 1 1") && java.util.Collections.frequency(output, "L|") == 3,
+                "layer filtering " + output);
+        near(new PanelRoot.Sample(output, 0, 2_020_000_000L).fps, 20, "wrapped layer, stale sibling, no mixed frames");
+        check(Float.isNaN(new PanelRoot.Sample(output, 0, 4_000_000_000L).fps), "frozen output");
+        near(new PanelRoot.Sample(Arrays.asList("P|", "F|1 1900000000 2", "F|1 1950000000 2",
+                "F|1 2000000000 2", "L|2010000000", "L|"), 0, 2_900_000_000L).fps, 20, "slow fallback");
+        check("无图层".equals(new PanelRoot.Sample(Arrays.asList("P|"), 0, 0).fpsHint), "no match");
+        check("无新帧".equals(new PanelRoot.Sample(Arrays.asList("P|", "L|"), 0, 0).fpsHint), "no frames");
+    }
+
     private static void testRoot() throws Exception {
         List<String> lines = Arrays.asList("K90_UID=0", "/sys/class/kgsl/kgsl-3d0/gpuclk|967000000",
-                "C|cpu7 1 2 3 4", "SwapTotal: 4000 kB", "SwapFree: 3000 kB", "K90_END");
+                "C|cpu7 1 2 3 4", "K90_END");
         check(PanelRoot.parse(lines.subList(1, lines.size()), 0, 0) == null, "missing uid");
         check(PanelRoot.parse(lines.subList(0, lines.size() - 1), 0, 0) == null, "partial output");
         PanelRoot.Sample valid = PanelRoot.parse(lines, 2000, 0);
-        check(valid.cpu.containsKey(7) && valid.swapFree == 3000 && valid.nodes.size() == 1, "parse root output");
+        check(valid.cpu.containsKey(7) && valid.nodes.size() == 1, "parse root output");
         AtomicInteger calls = new AtomicInteger();
         PanelRoot session = new PanelRoot(initial -> calls.incrementAndGet() == 1 ? null : valid);
         try {
@@ -132,6 +169,7 @@ public final class PanelTest {
         testCpu();
         testStorageAndBattery();
         testFrames();
+        testLayerSelection();
         testRoot();
         System.out.println("PASS: panel counters, frame timestamps, opt-in, denial, retry, cancellation and expiry");
     }

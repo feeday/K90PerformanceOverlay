@@ -16,7 +16,6 @@ import java.util.concurrent.TimeUnit;
 
 import okhttp3.Call;
 import okhttp3.MediaType;
-import okhttp3.MultipartBody;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.RequestBody;
@@ -58,13 +57,12 @@ final class VoiceApi {
         return new Request.Builder().url(url).header("Authorization", "Bearer " + token);
     }
 
-    private Request.Builder doubao(boolean input) {
-        Request.Builder req = new Request.Builder().url(DOU + (input ? "auc/bigmodel/recognize/flash" : "tts/unidirectional"))
-                .header("X-Api-Resource-Id", input ? "volc.bigasr.auc_turbo" : p.resource)
+    private Request.Builder doubao() {
+        Request.Builder req = new Request.Builder().url(DOU + "tts/unidirectional")
+                .header("X-Api-Resource-Id", p.resource)
                 .header("X-Api-Request-Id", UUID.randomUUID().toString());
-        if (input) req.header("X-Api-Sequence", "-1");
         if (p.douApp.isEmpty()) req.header("X-Api-Key", p.douKey);
-        else req.header(input ? "X-Api-App-Key" : "X-Api-App-Id", p.douApp)
+        else req.header("X-Api-App-Id", p.douApp)
                 .header("X-Api-Access-Key", p.douKey);
         return req;
     }
@@ -80,8 +78,6 @@ final class VoiceApi {
                     int code = r.code();
                     String hint = code == 401 || code == 403 ? "请检查密钥与服务授权"
                             : code == 429 ? "额度不足或请求过快"
-                            : (code == 404 || code == 405) && "语音转写".equals(task)
-                                ? "此地址或模型不支持转写，请检查 /audio/transcriptions 或单独配置语音地址"
                             : code >= 300 && code < 400 ? "已阻止重定向，请填写最终地址"
                             : "请检查接口、模型及服务开通状态";
                     throw new Failure(task + "失败（HTTP " + code + "），" + hint);
@@ -112,34 +108,8 @@ final class VoiceApi {
         return new JSONObject().put("role", role).put("content", text);
     }
 
-    String transcribe(byte[] wav) throws Exception {
-        if (p.asr != VoiceProfile.COMPAT && p.asr != VoiceProfile.DOUBAO)
-            throw new Failure("当前未开启云端语音转写。");
-        boolean dou = p.asr == VoiceProfile.DOUBAO;
-        Request.Builder req;
-        RequestBody body;
-        if (dou) {
-            req = doubao(true);
-            body = json(new JSONObject().put("user", new JSONObject().put("uid", "k90"))
-                    .put("audio", new JSONObject().put("data", Base64.getEncoder().encodeToString(wav)))
-                    .put("request", new JSONObject().put("model_name", "bigmodel").put("enable_punc", true)));
-        } else {
-            req = bearer(p.audioRoot() + "/audio/transcriptions", p.speechKey());
-            body = new MultipartBody.Builder().setType(MultipartBody.FORM)
-                    .addFormDataPart("model", p.asrModel)
-                    .addFormDataPart("file", "question.wav", RequestBody.create(MediaType.parse("audio/wav"), wav))
-                    .build();
-        }
-        JSONObject result = new JSONObject(utf8(post(req, body, 1 << 20, dou ? "豆包识别" : "语音转写")));
-        if (dou) result = result.optJSONObject("result");
-        Object value = result == null ? null : result.opt("text");
-        String text = value instanceof String ? (String) value : null;
-        if (!VoiceInput.valid(text)) throw new Failure("未识别到有效语音，请重试或换用其他转写服务。");
-        return text.trim();
-    }
-
     String chat(String question, List<String[]> history) throws Exception {
-        if (!VoiceInput.valid(question)) throw new Failure("未听清问题，请重新说话。");
+        if (!VoiceInput.valid(question)) throw new Failure("请输入有效问题，最多 5000 字。");
         String url = p.chatURL();
         boolean responses = url.endsWith("/responses");
         JSONArray messages = new JSONArray();
@@ -202,7 +172,7 @@ final class VoiceApi {
                     .put("speech_rate", p.speed - 100);
             JSONObject params = new JSONObject().put("text", text).put("speaker", p.speaker).put("audio_params", audio);
             JSONObject body = new JSONObject().put("user", new JSONObject().put("uid", "k90")).put("req_params", params);
-            return decodeDoubao(utf8(post(doubao(false), json(body), 18 << 20, "豆包合成")));
+            return decodeDoubao(utf8(post(doubao(), json(body), 18 << 20, "豆包合成")));
         }
         JSONObject body = new JSONObject().put("input", text).put("model", p.speechModel)
                 .put("voice", p.voice).put("speed", p.speed / 100d).put("response_format", "mp3");

@@ -108,10 +108,6 @@ final class PanelCounters {
         return busy >= 0 && busy <= total && total > 0 ? 100f * busy / total : Float.NaN;
     }
 
-    static float swap(long total, long free) {
-        return total <= 0 || free < 0 || free > total ? Float.NaN : 100f * (total - free) / total;
-    }
-
     static float power(float volts, long microamps) {
         if (!(volts >= 2 && volts <= 12) || microamps < -50_000_000L || microamps > 50_000_000L)
             return Float.NaN;
