@@ -13,7 +13,7 @@ final class PanelView extends View {
     private static final int INK = 0xfff3f7fc, SUB = 0xffb1c0d2, FAINT = 0xff879bb2;
     private static final int MINT = 0xff54e2bc, BLUE = 0xff74bdff, GOLD = 0xffffc474, LILAC = 0xffc2a6ff;
     private static final int TRACK = 0x455b738b, RULE = 0x405e7795;
-    private static final int WIDTH = 232;
+    static final int WIDTH = 232, EDGE = 9;
     private static final String NA = "—";
     private static final String[] UNITS = {"B", "K", "M", "G", "T"};
     private final Paint pen = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -110,7 +110,7 @@ final class PanelView extends View {
         int direction = mini ? 1 : -1;
         line(c, 212, 14 - 2 * direction, 216, 14 + 2 * direction, 1.5f, SUB);
         line(c, 216, 14 + 2 * direction, 220, 14 - 2 * direction, 1.5f, SUB);
-        line(c, 9, 26, 223, 26, .8f, RULE);
+        line(c, EDGE, 26, WIDTH - EDGE, 26, .8f, RULE);
     }
 
     private void dial(Canvas c, float x, float y, String name, float pct, String caption, int color) {

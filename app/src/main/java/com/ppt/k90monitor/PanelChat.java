@@ -1,8 +1,14 @@
 package com.ppt.k90monitor;
 
 import android.content.Context;
+import android.content.res.ColorStateList;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.InsetDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.os.Build;
 import android.text.Editable;
 import android.text.InputType;
@@ -10,6 +16,7 @@ import android.text.TextWatcher;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
+import android.view.TouchDelegate;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.inputmethod.EditorInfo;
@@ -29,13 +36,14 @@ final class PanelChat extends LinearLayout implements VoiceSession.Listener {
 
     private static final int MINT = 0xff54e2bc, MUTED = 0xff9bb1c8;
     private final EditText input;
-    private final Button send;
+    private final ActionButton send;
     private final Consumer<Boolean> changeFocus;
     private final SessionFactory factory;
     private VoiceSession session;
     private VoiceSession.State state = VoiceSession.State.IDLE;
     private String pending = "";
-    private boolean editing, imeSeen;
+    private boolean editing, imeSeen, compact;
+    private int rowWidth;
 
     PanelChat(Context context, Consumer<Boolean> changeFocus) {
         this(context, changeFocus, listener -> {
@@ -93,7 +101,7 @@ final class PanelChat extends LinearLayout implements VoiceSession.Listener {
         });
         addView(input, new LayoutParams(0, dp(34), 1));
 
-        send = new Button(context);
+        send = new ActionButton(context);
         send.setAllCaps(false);
         send.setGravity(Gravity.CENTER);
         send.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11);
@@ -110,6 +118,8 @@ final class PanelChat extends LinearLayout implements VoiceSession.Listener {
             if (busy() && input.length() == 0) {
                 finishEditing();
                 session.stop();
+            } else if (compact && input.length() == 0) {
+                beginEditing();
             } else submit();
         });
         LayoutParams button = new LayoutParams(dp(62), dp(34));
@@ -127,6 +137,53 @@ final class PanelChat extends LinearLayout implements VoiceSession.Listener {
 
     private int dp(int size) { return Math.round(size * getResources().getDisplayMetrics().density); }
 
+    // Both modes use the same input, preserving the draft and the active turn on fold.
+    void fit(boolean folded, int width) {
+        if (compact == folded && rowWidth == width) return;
+        compact = folded;
+        rowWidth = width;
+        int height = compact ? Math.max(dp(20), Math.min(dp(24), Math.round(width * .105f))) : dp(34);
+        input.setIncludeFontPadding(!compact);
+        input.setTextSize(TypedValue.COMPLEX_UNIT_DIP, compact ? 11 : 12);
+        input.getLayoutParams().height = height;
+        LayoutParams action = (LayoutParams) send.getLayoutParams();
+        action.width = compact ? height + dp(6) : dp(62);
+        action.height = height;
+        action.setMarginStart(compact ? 0 : dp(5));
+        styleField();
+        updateAction();
+        requestLayout();
+    }
+
+    private void styleField() {
+        if (compact) {
+            // A single pill spans the four dials. The microphone sits inside its right end.
+            int edge = Math.round(rowWidth * (float) PanelView.EDGE / PanelView.WIDTH);
+            GradientDrawable pill = field(editing);
+            pill.setCornerRadius(input.getLayoutParams().height / 2f);
+            setBackground(new InsetDrawable(pill, edge, 0, edge, dp(5)));
+            setPadding(edge, 0, edge, dp(5));
+            input.setBackground(null);
+            input.setPadding(dp(9), 0, dp(1), 0);
+        } else {
+            setBackground(null);
+            setPadding(dp(7), dp(2), dp(7), dp(3));
+            input.setBackground(field(editing));
+            input.setPadding(dp(8), 0, dp(7), 0);
+        }
+    }
+
+    @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+        super.onLayout(changed, left, top, right, bottom);
+        // Use the outer padding for taps without increasing the visible size of the icon.
+        if (compact) {
+            Rect target = getLayoutDirection() == LAYOUT_DIRECTION_RTL
+                    ? new Rect(0, 0, input.getLeft(), getHeight())
+                    : new Rect(input.getRight(), 0, getWidth(), getHeight());
+            setTouchDelegate(new TouchDelegate(target, send));
+        } else setTouchDelegate(null);
+    }
+
     private GradientDrawable rounded(int color) {
         GradientDrawable box = new GradientDrawable();
         box.setColor(color);
@@ -143,7 +200,7 @@ final class PanelChat extends LinearLayout implements VoiceSession.Listener {
     private void beginEditing() {
         if (!editing) {
             editing = true;
-            input.setBackground(field(true));
+            styleField();
             input.setFocusableInTouchMode(true);
             changeFocus.accept(true);
             input.requestFocus();
@@ -177,7 +234,7 @@ final class PanelChat extends LinearLayout implements VoiceSession.Listener {
             ime.hideSoftInputFromWindow(input.getWindowToken(), 0);
         input.clearFocus();
         input.setFocusable(false);
-        input.setBackground(field(false));
+        styleField();
         changeFocus.accept(false);
     }
 
@@ -202,9 +259,47 @@ final class PanelChat extends LinearLayout implements VoiceSession.Listener {
 
     private void updateAction() {
         boolean stop = busy() && input.length() == 0;
-        send.setText(!stop ? "语音发送" : pending.isEmpty() ? "停止朗读" : "取消请求");
-        send.setTextColor(stop ? 0xffffcd86 : 0xff0c2930);
-        send.setBackground(rounded(stop ? 0xff483728 : MINT));
+        String title = !stop ? "语音发送" : pending.isEmpty() ? "停止朗读" : "取消请求";
+        send.setText(compact ? "" : title);
+        send.setContentDescription(compact ? title : null);
+        send.setTextColor(stop ? 0xffffcd86 : compact ? MINT : 0xff0c2930);
+        send.iconOnly = compact;
+        send.stop = stop;
+        if (compact) {
+            send.setBackground(new RippleDrawable(ColorStateList.valueOf(0x3554e2bc), null, rounded(0xffffffff)));
+        } else send.setBackground(rounded(stop ? 0xff483728 : MINT));
+        send.invalidate();
+    }
+
+    /** Draw a small, font-independent mic inside the field. Keep its touch area wider than the glyph. */
+    private static final class ActionButton extends Button {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private boolean iconOnly, stop;
+
+        ActionButton(Context context) {
+            super(context);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setStrokeWidth(1.7f);
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            if (!iconOnly) { super.onDraw(canvas); return; }
+            float unit = getHeight() / 24f;
+            canvas.save();
+            canvas.translate((getWidth() - getHeight()) / 2f, 0);
+            canvas.scale(unit, unit);
+            paint.setColor(getCurrentTextColor());
+            if (stop) {
+                paint.setStyle(Paint.Style.FILL);
+                canvas.drawRoundRect(7, 7, 17, 17, 2, 2, paint);
+            } else {
+                paint.setStyle(Paint.Style.STROKE);
+                canvas.drawRoundRect(9.5f, 5, 14.5f, 13.5f, 2.5f, 2.5f, paint);
+                canvas.drawArc(6.5f, 5.5f, 17.5f, 16.5f, 0, 180, false, paint);
+                canvas.drawLine(12, 16.5f, 12, 19, paint);
+            }
+            canvas.restore();
+        }
     }
 
     @Override public void answer(String text) { pending = ""; }

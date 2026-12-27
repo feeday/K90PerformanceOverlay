@@ -163,7 +163,7 @@ public class MainActivity extends Activity {
         voiceRow.addView(history, weightedButton());
         root.addView(voiceRow, new LinearLayout.LayoutParams(-1, -2));
         TextView voiceHint = new TextView(this);
-        voiceHint.setText("展开融合仪表，用系统输入法输入问题，点「语音发送」后自动朗读回答。对话记录支持查看、导入、导出和清空。");
+        voiceHint.setText("用系统输入法输入问题。简版点四环下方输入框里的小话筒，展开版点「语音发送」，即可发送并朗读回答。对话记录支持查看、导入、导出和清空。");
         voiceHint.setTextSize(13);
         voiceHint.setTextColor(Color.DKGRAY);
         root.addView(voiceHint, new LinearLayout.LayoutParams(-1, -2));

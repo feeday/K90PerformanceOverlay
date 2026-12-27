@@ -413,12 +413,13 @@ public class OverlayMonitorService extends Service {
         // Temporarily use the compact rings above the keyboard, without changing the saved fold or position.
         boolean typing = chat.editing();
         boolean compactPanel = folded || typing;
-        chat.setVisibility(folded ? View.GONE : View.VISIBLE);
+        chat.setVisibility(View.VISIBLE);
         footer.setVisibility(compactPanel ? View.GONE : View.VISIBLE);
         ftpInfo.setVisibility(!compactPanel && FtpServerService.isRunning() ? View.VISIBLE : View.GONE);
         int zoom = prefs.getInt(KEY_ZOOM, 90);
-        int width = Math.max(1, Math.min(panelWidth - dp(6), dp(232) * zoom / 100));
+        int width = Math.max(1, Math.min(panelWidth - dp(6), dp(PanelView.WIDTH) * zoom / 100));
         lp.width = width;
+        chat.fit(folded, width);
         ftpInfo.setMaxWidth(width);
         int exact = View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY);
         int height = panelHeight - dp(6);

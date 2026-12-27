@@ -165,7 +165,7 @@ public class FloatingVoiceTest {
         assertNull(ShadowTextToSpeech.getLastTextToSpeechInstance());
     }
 
-    @Test public void onlyExpandedDashboardCanAcquireKeyboardFocus() {
+    @Test public void bothDashboardSizesSupportEditingAndKeepDrafts() {
         ShadowSettings.setCanDrawOverlays(true);
         app.getSharedPreferences(OverlayMonitorService.PREFS, Context.MODE_PRIVATE).edit()
                 .putString(OverlayMonitorService.KEY_MODE, OverlayMonitorService.MODE_PANEL).apply();
@@ -187,13 +187,75 @@ public class FloatingVoiceTest {
             assertTrue((window.flags & WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL) != 0);
             row.finishEditing();
             assertTrue((window.flags & WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) != 0);
+            EditText editor = (EditText) row.getChildAt(0);
+            editor.setText("切换时保留");
+            int originalWidth = window.width;
             overlay.performClick();
-            assertEquals(View.GONE, row.getVisibility());
+            assertEquals(originalWidth, window.width);
+            overlay.layout(0, 0, overlay.getMeasuredWidth(), overlay.getMeasuredHeight());
+            PanelView rings = ReflectionHelpers.getField(service, "panel");
+            assertEquals(rings.getBottom(), row.getTop());
+            assertTrue(Math.abs(rings.getWidth() - row.getWidth()) <= 1);
+            assertEquals(View.VISIBLE, row.getVisibility());
+            assertEquals("切换时保留", editor.getText().toString());
+            assertEquals("语音发送", row.getChildAt(1).getContentDescription());
+            assertEquals(View.GONE, ((View) ReflectionHelpers.getField(service, "footer")).getVisibility());
+            editor.performClick();
+            assertTrue(row.editing());
+            assertEquals(0, window.flags & WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
+            row.finishEditing();
+            assertTrue((window.flags & WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) != 0);
+            assertEquals(View.VISIBLE, row.getVisibility());
+            assertTrue((Boolean) ReflectionHelpers.getField(service, "folded"));
             overlay.performClick();
+            assertEquals("切换时保留", editor.getText().toString());
+            assertEquals("语音发送", ((Button) row.getChildAt(1)).getText().toString());
             assertEquals(View.VISIBLE, row.getVisibility());
             ReflectionHelpers.callInstanceMethod(service, "leavePanel");
             assertEquals(View.GONE, row.getVisibility());
         } finally { service.onDestroy(); }
+    }
+
+    @Test public void foldedChatAlignsWithBothEdgesAtAllZoomLevels() {
+        float density = app.getResources().getDisplayMetrics().density;
+        for (int zoom : new int[]{70, 80, 90, 100, 115, 130}) {
+            int width = Math.round(PanelView.WIDTH * density) * zoom / 100;
+            int inset = Math.round(width * 9f / 232);
+            chat.fit(true, width);
+            chat.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY), View.MeasureSpec.UNSPECIFIED);
+            chat.layout(0, 0, width, chat.getMeasuredHeight());
+            assertEquals(inset, input.getLeft());
+            assertEquals(width - inset, send.getRight());
+            assertEquals(input.getRight(), send.getLeft());
+            assertEquals(input.getHeight(), send.getHeight());
+            assertNull(input.getBackground());
+            assertTrue(chat.getBackground() instanceof android.graphics.drawable.InsetDrawable);
+            assertTrue(send.getWidth() <= Math.round(30 * density));
+            assertTrue(input.getHeight() <= Math.round(24 * density));
+            assertTrue(chat.getHeight() <= Math.round(30 * density));
+        }
+    }
+
+    @Test public void foldedSendAndStopUseTheSameSmallButton() throws Exception {
+        chat.fit(true, 209);
+        assertEquals("语音发送", send.getContentDescription());
+        send.performClick();
+        assertTrue(chat.editing());
+        assertTrue(paths.isEmpty());
+        input.setText("请记住小蓝");
+        assertEquals("语音发送", send.getContentDescription());
+        send.performClick();
+        assertFalse(chat.editing());
+        assertEquals("取消请求", send.getContentDescription());
+        waitFor(() -> ShadowTextToSpeech.getLastTextToSpeechInstance() != null);
+        TextToSpeech tts = ShadowTextToSpeech.getLastTextToSpeechInstance();
+        if (shadowOf(tts).getLastSpokenText() == null) shadowOf(tts).getOnInitListener().onInit(TextToSpeech.SUCCESS);
+        waitFor(() -> shadowOf(tts).getLastSpokenText() != null);
+        assertEquals("模拟回答", shadowOf(tts).getLastSpokenText());
+        assertEquals("请记住小蓝", memory.read().get(0).question);
+        assertEquals(Arrays.asList("/v1/chat/completions"), paths);
+        assertNull(shadowOf(app).getNextStartedActivity());
+        assertEquals("", send.getText().toString());
     }
 
     @Test public void catalogMergesDuplicateEntriesAndRetainsSplits() {
