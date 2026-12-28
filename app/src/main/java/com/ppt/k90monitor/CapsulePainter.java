@@ -19,7 +19,6 @@ final class CapsulePainter {
     private final Paint number = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint focus = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint caption = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint tag = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint unit = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Rect digitBounds = new Rect();
     private LinearGradient surface;
@@ -34,7 +33,6 @@ final class CapsulePainter {
         focus.setFontFeatureSettings("'tnum' 1");
         focus.setColor(0xFFF6F9FE);
         caption.setTypeface(medium);
-        tag.setTypeface(medium);
         unit.setTypeface(medium);
         unit.setColor(0xFFB9C6D3);
         shape.setStrokeCap(Paint.Cap.ROUND);
@@ -60,18 +58,22 @@ final class CapsulePainter {
         float em = numberSize(box, textSize);
         number.setTextSize(em);
         if (portrait) {
-            drawFrequency(canvas, data.frequency.value, layout.left.left, layout.left.width(),
-                    layout.lensY, em, false);
-            drawDetails(canvas, data, layout.right.left, layout.right.width(), layout.lensY, em);
+            if (data.hasLeft()) drawLeft(canvas, data, layout.left.left, layout.left.width(), layout.lensY, em, false);
+            if (data.hasRight()) drawRight(canvas, data, layout.right.left, layout.right.width(), layout.lensY, em);
         } else {
-            // Landscape has a single text area on the inward side of the lens.
             Box area = layout.left != null ? layout.left : layout.right;
-            float split = area.width() * .32f;
-            float gap = area.width() * .045f;
-            drawFrequency(canvas, data.frequency.value, area.left, split, layout.lensY, em, true);
-            drawDetails(canvas, data, area.left + split + gap, area.width() - split - gap, layout.lensY, em);
+            boolean both = data.hasLeft() && data.hasRight();
+            float gap = both ? area.width() * .04f : 0;
+            float split = both ? area.width() * .34f : data.hasLeft() ? area.width() : 0;
+            if (data.hasLeft()) drawLeft(canvas, data, area.left, split, layout.lensY, em, both);
+            if (data.hasRight()) drawRight(canvas, data, area.left + split + gap, area.width() - split - gap, layout.lensY, em);
         }
         canvas.restore();
+    }
+
+    private void drawLeft(Canvas c, Readout data, float left, float width, float cy, float em, boolean narrow) {
+        if (data.averageOnLeft()) drawRight(c, data.average, new Field[0], left, width, cy, em);
+        else drawFrequency(c, data.frequency, left, width, cy, em, narrow);
     }
 
     private void drawBody(Canvas c, CutoutLayout layout) {
@@ -140,66 +142,45 @@ final class CapsulePainter {
         c.restore();
     }
 
-    private void drawDetails(Canvas c, Readout data, float left, float width, float cy, float em) {
-        int temps = data.temperatures.length, rates = data.rates.length;
-        float cx = left + width / 2;
-        if (temps + rates == 0) {
-            centered(c, "—", cx, cy, number);
-            return;
-        }
-        tag.setTextSize(em * .73f);
-        unit.setTextSize(em * .67f);
-        // Optional cooler occupies a fourth cell. Keep all four labels legible by
-        // dropping the repeated degree marks only in that case.
-        float degree = temps < 4 ? unit.measureText("°") : 0;
-        float prefix = Math.max(tag.measureText("C"), tag.measureText("G")) + .055f * em;
-        float gap = .26f * em;
-        float tempCell = prefix + number.measureText("88") + degree;
-        float tempWidth = temps * tempCell + Math.max(0, temps - 1) * gap;
-        float arrowSpace = .58f * em, unitGap = .04f * em;
-        float rateCell = arrowSpace + number.measureText("888") + unitGap + unit.measureText("M");
-        float rateWidth = rates * rateCell + Math.max(0, rates - 1) * gap;
-        float span = Math.max(tempWidth, rateWidth);
-        float sx = Math.min(1, width / span);
-        float sy = Math.min(1, sx / .89f);
-        float offset = temps > 0 && rates > 0 ? .59f * em : 0;
-        c.save();
-        c.translate(cx, cy);
-        c.scale(sx, sy);
-        for (int i = 0; i < temps; i++) {
-            Field field = data.temperatures[i];
-            float x = -tempWidth / 2 + i * (tempCell + gap);
-            tag.setColor(temperatureColor(field.label));
-            float y = baseline(number, -offset);
-            c.drawText(field.label, x, y, tag);
-            float slot = tempCell - prefix - degree;
-            fitted(c, field.value, x + prefix + slot / 2, y, slot, number);
-            if (degree > 0) c.drawText(field.unit, x + tempCell - degree, y - .23f * em, unit);
-        }
-        // Two stable speed slots keep the top row and the other direction still.
-        float cell = rates == 2 ? (span - gap) / 2 : rateCell;
-        for (int i = 0; i < rates; i++) {
-            Field field = data.rates[i];
-            float center = rates == 2 ? (i - .5f) * (cell + gap) : 0;
-            float fixed = arrowSpace + unitGap + unit.measureText(field.unit);
-            float digits = Math.min(number.measureText(field.value), cell - fixed);
-            float x = center - (digits + fixed) / 2;
-            arrow(c, x, offset, em, field.label.equals("↓"));
-            float start = x + arrowSpace;
-            float y = baseline(number, offset);
-            fitted(c, field.value, start + digits / 2, y, digits, number);
-            c.drawText(field.unit, start + digits + unitGap, y, unit);
-        }
-        c.restore();
+    private void drawRight(Canvas c, Readout data, float left, float width, float cy, float em) {
+        drawRight(c, data.averageOnLeft() ? null : data.average, data.rates, left, width, cy, em);
     }
 
-    private int temperatureColor(String label) {
-        switch (label) {
-            case "C": return MINT;
-            case "G": return SKY;
-            case "B": return 0xFFFFCD86;
-            default: return 0xFFCEB7FF;
+    // Mirror the CPU block: one large temperature with a fixed column of two rates.
+    // Measure stable slots so switching from 0B to 1023K cannot shift the temperature.
+    private void drawRight(Canvas c, String average, Field[] rates, float left, float width, float cy, float em) {
+        focus.setTextSize(1.80f * em);
+        float small = em * (average == null ? 1f : .78f);
+        number.setTextSize(small);
+        unit.setTextSize(.78f * small);
+        float tempWidth = average == null ? 0 : focus.measureText("88°");
+        float gap = tempWidth > 0 && rates.length != 0 ? .16f * em : 0;
+        float arrowSpace = .65f * small;
+        float digits = number.measureText("888");
+        float unitSpace = unit.measureText("M") + .06f * small;
+        float stack = rates.length == 0 ? 0 : arrowSpace + digits + unitSpace;
+        float span = tempWidth + gap + stack;
+        if (span <= 0) return;
+        float scale = Math.min(1, width / span);
+        c.save();
+        c.translate(left + width / 2, cy);
+        c.scale(scale, scale);
+        float x = -span / 2;
+        if (average != null) {
+            fitted(c, average, x + tempWidth / 2, baseline(focus, 0), tempWidth, focus);
+            x += tempWidth + gap;
         }
+        for (int i = 0; i < rates.length; i++) {
+            Field field = rates[i];
+            float dy = rates.length == 1 ? 0 : (i == 0 ? -.56f : .56f) * small;
+            arrow(c, x, dy, small, field.down);
+            float y = baseline(number, dy);
+            float dw = Math.min(digits, number.measureText(field.value));
+            float start = x + arrowSpace + (digits - dw) / 2;
+            fitted(c, field.value, start + dw / 2, y, dw, number);
+            c.drawText(field.unit, start + dw + .04f * small, y, unit);
+        }
+        c.restore();
     }
 
     private float baseline(Paint paint, float center) {

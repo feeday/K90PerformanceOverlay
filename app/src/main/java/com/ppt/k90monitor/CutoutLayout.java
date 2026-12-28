@@ -119,58 +119,67 @@ final class CutoutLayout {
                 y >= frame.top - slop && y <= frame.bottom + slop;
     }
 
-    static final class Field {
-        final String label, value, unit;
-
-        Field(String label, String value, String unit) {
-            this.label = label;
-            this.value = value;
-            this.unit = unit;
-        }
-
-        static Field speed(String arrow, String speed) {
-            int split = Math.max(0, speed.length() - 1);
-            return new Field(arrow, speed.substring(0, split), speed.substring(split));
-        }
-
-        boolean isRate() { return label.equals("↓") || label.equals("↑"); }
+    // Trim the empty wing when only one group is requested. The lens never moves.
+    CutoutLayout forReadout(Readout data) {
+        if (left == null || right == null || (data.hasLeft() && data.hasRight())) return this;
+        int cap = frame.height() / 2;
+        Box body = new Box(data.hasLeft() ? frame.left : lensX - cap, frame.top,
+                data.hasRight() ? frame.right : lensX + cap, frame.bottom);
+        return new CutoutLayout(body, left, right, lensX, lensY, radius);
     }
 
-    /** The dock has a separate frequency value and two compact rows. */
+    static String mean(float... temperatures) {
+        double sum = 0;
+        int count = 0;
+        for (float value : temperatures) {
+            if (Float.isFinite(value) && value >= -40 && value <= 150) {
+                sum += value;
+                count++;
+            }
+        }
+        return count == 0 ? "—" : Long.toString(Math.round(sum / count)) + "°";
+    }
+
+    static final class Field {
+        final boolean down;
+        final String value, unit;
+
+        Field(boolean down, String rate) {
+            this.down = down;
+            int split = rate.equals("—") ? rate.length() : Math.max(0, rate.length() - 1);
+            value = rate.substring(0, split);
+            unit = rate.substring(split);
+        }
+    }
+
+    /** Null means hidden. An unavailable reading keeps a stable slot until the next sample. */
     static final class Readout {
-        final Field frequency;
-        final Field[] temperatures, rates;
+        final String frequency, average;
+        final Field[] rates;
         final String top, bottom;
 
-        Readout(String frequency, String cpu, String gpu, String battery, String cooler, String down, String up) {
-            this.frequency = new Field("F", frequency, "G");
-            Field c = new Field("C", cpu, "°"), g = new Field("G", gpu, "°");
-            Field b = new Field("B", battery, "°"), r = new Field("R", cooler, "°");
-            Field download = Field.speed("↓", down), upload = Field.speed("↑", up);
-            temperatures = present(c, g, b, r);
-            rates = present(download, upload);
-            // Keep the free window and accessibility strings unchanged.
-            top = compact(this.frequency, c, g);
-            bottom = compact(b, r, download, upload);
+        Readout(String frequency, String average, String cooler, String down, String up) {
+            this.frequency = frequency;
+            this.average = average;
+            rates = new Field[(down == null ? 0 : 1) + (up == null ? 0 : 1)];
+            if (down != null) rates[0] = new Field(true, down);
+            if (up != null) rates[rates.length - 1] = new Field(false, up);
+            top = join(frequency == null ? "" : "F:" + frequency + ("—".equals(frequency) ? "" : "G"),
+                    down == null ? "" : "↓" + down);
+            bottom = join(average == null ? "" : "均温 " + average, cooler == null ? "" : "R:" + cooler,
+                    up == null ? "" : "↑" + up);
         }
 
-        private static Field[] present(Field... fields) {
-            int count = 0;
-            for (Field field : fields) {
-                if (!field.value.isEmpty()) fields[count++] = field;
-            }
-            return count == fields.length ? fields : java.util.Arrays.copyOf(fields, count);
-        }
+        boolean averageOnLeft() { return frequency == null && average != null && rates.length > 0; }
+        boolean hasLeft() { return frequency != null || averageOnLeft(); }
+        boolean hasRight() { return average != null || rates.length > 0; }
 
-        private static String compact(Field... row) {
+        private static String join(String... fields) {
             StringBuilder out = new StringBuilder();
-            for (Field field : row) {
-                if (field.value.isEmpty()) continue;
+            for (String field : fields) {
+                if (field.isEmpty()) continue;
                 if (out.length() > 0) out.append(' ');
-                out.append(field.label);
-                if (!field.isRate()) out.append(':');
-                out.append(field.value);
-                if (field.isRate() || field.label.equals("F")) out.append(field.unit);
+                out.append(field);
             }
             return out.toString();
         }

@@ -64,9 +64,14 @@ public final class PanelTest {
         check(Double.isNaN(disk.readBps), "do not mix devices");
         disk.sample("mmcblk0", "0 0 0 1 2 3 0", 4100);
         check(Double.isNaN(disk.readBps), "device reset");
-        near(PanelCounters.power(4.3f, -1000000), -4.3, "discharge");
-        near(PanelCounters.power(4.2f, 500000), 2.1, "charge");
-        check(Float.isNaN(PanelCounters.power(4.2f, Integer.MIN_VALUE)), "unavailable current");
+        for (int current : new int[]{1250000, -1250000}) {
+            near(PanelCounters.power(4, current, PanelCounters.Flow.DISCHARGING), -5, "discharge");
+            near(PanelCounters.power(4, current, PanelCounters.Flow.CHARGING), 5, "charge");
+            check(Float.isNaN(PanelCounters.power(4, current, PanelCounters.Flow.UNKNOWN)), "ambiguous direction");
+        }
+        near(PanelCounters.power(4, 0, PanelCounters.Flow.UNKNOWN), 0, "idle");
+        check(Float.isNaN(PanelCounters.power(4.2f, Integer.MIN_VALUE, PanelCounters.Flow.CHARGING)), "missing current");
+        check(Float.isNaN(PanelCounters.power(Float.NaN, 10, PanelCounters.Flow.DISCHARGING)), "missing voltage");
     }
 
     private static void testFrames() {

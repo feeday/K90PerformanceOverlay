@@ -116,7 +116,7 @@ final class CameraDock implements DisplayManager.DisplayListener, SharedPreferen
         // During rotation the display and window context may update in different frames.
         if (layout == null && !closed && OverlayMonitorService.IS_K90) refresh();
         if (layout == null || closed) return false;
-        capsule.place(windows, layout, data);
+        capsule.place(windows, layout.forReadout(data), data);
         return true;
     }
 

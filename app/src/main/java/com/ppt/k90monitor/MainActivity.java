@@ -29,7 +29,7 @@ import android.widget.Toast;
 public class MainActivity extends Activity {
     private TextView status;
     private TextView ftpStatus;
-    private LinearLayout panelOptions;
+    private LinearLayout panelOptions, dockOptions;
     private Button tempMode, fullMode, panelMode;
     private EditText ftpPort;
     private EditText ftpUser;
@@ -113,10 +113,16 @@ public class MainActivity extends Activity {
             b.setTextSize(14);
         }
         root.addView(row, new LinearLayout.LayoutParams(-1, -2));
+        Button displayItems = makeButton("自定义显示项");
+        displayItems.setOnClickListener(v -> new DisplayOptions(this, prefs, OverlayMonitorService.displayMode(prefs)).show());
+        root.addView(displayItems, buttonLp());
         panelOptions = panelOptions();
         root.addView(panelOptions, new LinearLayout.LayoutParams(-1, -2));
 
         if (Build.VERSION.SDK_INT >= 30) {
+            dockOptions = new LinearLayout(this);
+            dockOptions.setOrientation(LinearLayout.VERTICAL);
+            root.addView(dockOptions, new LinearLayout.LayoutParams(-1, -2));
             CheckBox dock = new CheckBox(this);
             dock.setText("温度模式贴合挖孔");
             dock.setTextColor(Color.DKGRAY);
@@ -130,17 +136,17 @@ public class MainActivity extends Activity {
                 Button trim = makeButton("微调");
                 trim.setOnClickListener(v -> showCameraTrim());
                 dockRow.addView(trim, new LinearLayout.LayoutParams(-2, -2));
-                root.addView(dockRow, new LinearLayout.LayoutParams(-1, -2));
+                dockOptions.addView(dockRow, new LinearLayout.LayoutParams(-1, -2));
             } else {
-                root.addView(dock, new LinearLayout.LayoutParams(-1, -2));
+                dockOptions.addView(dock, new LinearLayout.LayoutParams(-1, -2));
             }
 
             TextView dockNote = new TextView(this);
-            dockNote.setText("左侧大字显示 CPU 频率。右侧上排显示 C、G、B 温度和可选的 R 背夹温度，下排并排显示 ↓ 下载和 ↑ 上传。横屏时数据靠镜头内侧排列。拖离可自由移动，拖回镜头附近可重新贴合。");
+            dockNote.setText("左侧为 CPU 频率，右侧为 CPU、GPU、电池和 DDR 可读温度的均值。上排显示 ↓ 下载，下排显示 ↑ 上传。拖离可自由移动，拖回镜头附近可重新贴合。");
             dockNote.setTextSize(13);
             dockNote.setTextColor(Color.DKGRAY);
             dockNote.setPadding(0, 0, 0, dp(4));
-            root.addView(dockNote, new LinearLayout.LayoutParams(-1, -2));
+            dockOptions.addView(dockNote, new LinearLayout.LayoutParams(-1, -2));
         }
 
         Button start = makeButton("3. 开始悬浮监控");
@@ -163,7 +169,7 @@ public class MainActivity extends Activity {
         voiceRow.addView(history, weightedButton());
         root.addView(voiceRow, new LinearLayout.LayoutParams(-1, -2));
         TextView voiceHint = new TextView(this);
-        voiceHint.setText("用系统输入法输入问题。简版点四环下方输入框里的小话筒，展开版点「语音发送」，即可发送并朗读回答。对话记录支持查看、导入、导出和清空。");
+        voiceHint.setText("用系统输入法输入问题。简版和较窄的仪表点输入框末端的小话筒，宽版点「语音发送」，即可发送并朗读回答。对话记录支持查看、导入、导出和清空。");
         voiceHint.setTextSize(13);
         voiceHint.setTextColor(Color.DKGRAY);
         root.addView(voiceHint, new LinearLayout.LayoutParams(-1, -2));
@@ -258,7 +264,7 @@ public class MainActivity extends Activity {
 
         TextView hint = new TextView(this);
         hint.setText("默认免 Root。开启后由 su 只读补充硬件节点、前台图层帧时间和可用的指令计数。拒绝或超时会回退，重新勾选可重试。\n"
-                + "轻触仪表收起或展开，拖动定位，长按松开关闭。— 表示暂时不可读。电池功率正值为充电，负值为放电。");
+                + "轻触仪表收起或展开，拖动定位，长按松开关闭。— 表示暂时不可读。电池功率充电为正，耗电为负。");
         hint.setTextSize(13);
         hint.setTextColor(0xff455d70);
         hint.setPadding(dp(6), dp(3), dp(6), dp(6));
@@ -457,6 +463,7 @@ public class MainActivity extends Activity {
         String mode = OverlayMonitorService.displayMode(prefs);
         boolean dashboard = OverlayMonitorService.MODE_PANEL.equals(mode);
         panelOptions.setVisibility(dashboard ? View.VISIBLE : View.GONE);
+        if (dockOptions != null) dockOptions.setVisibility(OverlayMonitorService.MODE_TEMP.equals(mode) ? View.VISIBLE : View.GONE);
         Button selected = dashboard ? panelMode : OverlayMonitorService.MODE_TEMP.equals(mode) ? tempMode : fullMode;
         for (Button b : new Button[]{tempMode, fullMode, panelMode}) {
             b.setSelected(b == selected);

@@ -6,7 +6,10 @@ import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.view.View;
 
+import java.util.EnumSet;
 import java.util.Locale;
+
+import static com.ppt.k90monitor.DisplayItem.*;
 
 /** A single scalable drawing surface. All numeric slots stay fixed while samples change. */
 final class PanelView extends View {
@@ -24,6 +27,8 @@ final class PanelView extends View {
     private NetworkDisplayReader.State net;
     private String access;
     private boolean mini;
+    private EnumSet<DisplayItem> items;
+    private PanelLayout layout;
     private int logicalHeight, maxW, maxH, zoom;
     private float scale;
 
@@ -36,13 +41,15 @@ final class PanelView extends View {
     }
 
     void update(PanelReader.Frame frame, RedMagicBridgeReader.State cooler, NetworkDisplayReader.State net,
-                String access, boolean mini, int zoom, int maxW, int maxH) {
+                String access, boolean mini, int zoom, int maxW, int maxH, EnumSet<DisplayItem> visible) {
         this.frame = frame;
         this.cooler = cooler;
         this.net = net;
         this.access = access;
         this.mini = mini;
-        int height = mini ? 96 : 266 + 14 * Math.max(0, frame.cores.size() - 8) + (cooler == null ? 0 : 20);
+        items = visible;
+        layout = new PanelLayout(items, mini, frame.cores.size(), cooler != null);
+        int height = layout.height;
         if (this.zoom != zoom || this.maxW != maxW || this.maxH != maxH || logicalHeight != height) {
             this.zoom = zoom;
             this.maxW = maxW;
@@ -50,13 +57,26 @@ final class PanelView extends View {
             logicalHeight = height;
             requestLayout();
         }
-        MetricReader.Snapshot m = frame.metrics;
-        setContentDescription(access + "  CPU " + percent(m.cpuUsage) + " " + temp(m.cpuTempC)
-                + "  GPU " + percent(m.gpuUsage) + " " + temp(m.gpuTempC) + "  电池 " + percent(m.batteryLevel)
-                + "  内存 " + percent(m.memUsage) + "  DDR " + temp(frame.ddrC) + "  FPS " + fpsText()
-                + "  下载 " + speed(net.downBytesPerSec) + "  上传 " + speed(net.upBytesPerSec)
-                + (mini ? "  单击展开" : "  单击收起"));
+        setContentDescription(description());
         invalidate();
+    }
+
+    private String description() {
+        MetricReader.Snapshot s = frame.metrics;
+        StringBuilder out = new StringBuilder(access);
+        if (items.contains(FPS)) out.append("  FPS ").append(fpsText());
+        for (DisplayItem dial : layout.dials)
+            out.append("  ").append(dial).append(' ').append(percent(load(dial, s))).append(' ').append(caption(dial, s));
+        for (DisplayItem item : layout.summary)
+            out.append("  ").append(item.label).append(' ').append(stat(item, s));
+        if (layout.cores) out.append("  逐核频率和负载");
+        if (layout.battery && items.contains(VOLTAGE)) out.append("  电压 ").append(decimal(s.volts, "%.2f V"));
+        if (layout.battery && items.contains(POWER)) out.append("  功率 ").append(watts(s));
+        if (layout.disk) out.append("  读 ").append(speed(frame.readBps)).append("  写 ").append(speed(frame.writeBps));
+        if (layout.network && items.contains(DOWN)) out.append("  下载 ").append(speed(net.downBytesPerSec));
+        if (layout.network && items.contains(UP)) out.append("  上传 ").append(speed(net.upBytesPerSec));
+        if (layout.cooler) out.append("  背夹 ").append(temp(cooler.clampTempC));
+        return out.append(mini ? "  单击展开" : "  单击收起").toString();
     }
 
     @Override protected void onMeasure(int widthSpec, int heightSpec) {
@@ -76,19 +96,60 @@ final class PanelView extends View {
         c.scale(scale, scale);
         MetricReader.Snapshot s = frame.metrics;
         header(c);
-        float step = (logicalHeight - (cooler == null ? 0 : 20) - 29) / 4f;
-        float first = mini ? 54 : 27 + step / 2 - 6;
-        float dx = mini ? 57 : 0, dy = mini ? 0 : step;
-        float x = mini ? 30.5f : 32;
-        dial(c, x, first, "CPU", s.cpuUsage, decimal(s.cpuFreqMHz / 1000f, "%.2f GHz"), MINT);
-        dial(c, x + dx, first + dy, "GPU", s.gpuUsage,
-                Float.isFinite(s.gpuFreqMHz) ? decimal(s.gpuFreqMHz, "%.0f MHz") : temp(s.gpuTempC), BLUE);
-        dial(c, x + 2 * dx, first + 2 * dy, "BAT", s.batteryLevel, temp(s.batteryTempC), GOLD);
-        dial(c, x + 3 * dx, first + 3 * dy, "RAM", s.memUsage,
-                !mini && Float.isFinite(frame.ddrMHz) ? fmt("%.0f MHz", frame.ddrMHz)
-                        : s.memTotalBytes > 0 ? fmt("%.1f GiB", s.memUsedBytes / 1073741824.0) : NA, LILAC);
-        if (!mini) details(c, s);
+        int count = layout.dials.size(), index = 0;
+        for (DisplayItem item : layout.dials) {
+            float x = layout.side ? 32 : 2 + (WIDTH - 4) * (index + .5f) / count;
+            float y = layout.side ? PanelLayout.HEADER + layout.detailsHeight * (index + .5f) / count - 6 : 54;
+            dial(c, x, y, item.name(), load(item, s), caption(item, s), color(item));
+            index++;
+        }
+        if (layout.detailsHeight > 0) details(c, s);
+        if (layout.cooler) coolerRow(c, layout.height - 14);
         c.restore();
+    }
+
+    private static int color(DisplayItem item) {
+        return switch (item) {
+            case CPU, CPU_TEMP -> MINT;
+            case GPU, GPU_TEMP -> BLUE;
+            case BAT -> GOLD;
+            default -> LILAC;
+        };
+    }
+
+    private static float load(DisplayItem item, MetricReader.Snapshot s) {
+        return switch (item) {
+            case CPU -> s.cpuUsage;
+            case GPU -> s.gpuUsage;
+            case BAT -> s.batteryLevel;
+            default -> s.memUsage;
+        };
+    }
+
+    private String caption(DisplayItem item, MetricReader.Snapshot s) {
+        return switch (item) {
+            case CPU -> decimal(s.cpuFreqMHz / 1000f, "%.2f GHz");
+            case GPU -> Float.isFinite(s.gpuFreqMHz) ? decimal(s.gpuFreqMHz, "%.0f MHz")
+                    : items.contains(GPU_TEMP) ? temp(s.gpuTempC) : NA;
+            case BAT -> temp(s.batteryTempC);
+            default -> !mini && Float.isFinite(frame.ddrMHz) ? fmt("%.0f MHz", frame.ddrMHz)
+                    : s.memTotalBytes > 0 ? fmt("%.1f GiB", s.memUsedBytes / 1073741824.0) : NA;
+        };
+    }
+
+    private static String stat(DisplayItem item, MetricReader.Snapshot s) {
+        return switch (item) {
+            case CPU_TEMP -> temp(s.cpuTempC);
+            case GPU_TEMP -> temp(s.gpuTempC);
+            case DDR -> temp(s.ddrC);
+            default -> s.memTotalBytes <= 0 ? NA : fmt("%.1f/%.1fG",
+                    s.memUsedBytes / 1073741824.0, s.memTotalBytes / 1073741824.0);
+        };
+    }
+
+    static String watts(MetricReader.Snapshot s) {
+        float value = PanelCounters.power(s.volts, s.microamps, s.flow);
+        return Math.abs(value) < .005f ? "0.00 W" : decimal(value, "%+.2f W");
     }
 
     private String fpsText() {
@@ -103,10 +164,12 @@ final class PanelView extends View {
         line(c, 24, 13, 28, 13, 1.7f, MINT);
         label(c, "K90", 32, 62, 13.5f, 12, INK, true);
         int accent = access.equals("ROOT") ? MINT : access.equals("APP") ? BLUE : GOLD;
-        label(c, access, 65, 125, 13.5f, 9.5f, accent, true);
-        label(c, "FPS", 139, 161, 13.5f, 9, SUB, true);
-        boolean hasFps = Float.isFinite(frame.fps);
-        label(c, fpsText(), 164, 202, 13.5f, hasFps ? 12.5f : 9.5f, hasFps ? INK : SUB, true);
+        if (items.contains(FPS)) {
+            label(c, access, 65, 125, 13.5f, 9.5f, accent, true);
+            label(c, "FPS", 139, 161, 13.5f, 9, SUB, true);
+            boolean hasFps = Float.isFinite(frame.fps);
+            label(c, fpsText(), 164, 202, 13.5f, hasFps ? 12.5f : 9.5f, hasFps ? INK : SUB, true);
+        } else label(c, access, 132, 202, 13.5f, 9.5f, accent, true);
         int direction = mini ? 1 : -1;
         line(c, 212, 14 - 2 * direction, 216, 14 + 2 * direction, 1.5f, SUB);
         line(c, 216, 14 + 2 * direction, 220, 14 - 2 * direction, 1.5f, SUB);
@@ -130,74 +193,102 @@ final class PanelView extends View {
     }
 
     private void details(Canvas c, MetricReader.Snapshot s) {
-        line(c, 62, 35, 62, logicalHeight - (cooler == null ? 10 : 29), .7f, RULE);
-        label(c, "CPU", 68, 93, 39, 9.2f, MINT, true);
-        label(c, temp(s.cpuTempC), 94, 140, 39, 11.3f, INK, true);
-        label(c, "GPU", 150, 175, 39, 9.2f, BLUE, true);
-        label(c, temp(s.gpuTempC), 176, 223, 39, 11.3f, INK, true);
-        label(c, "RAM", 68, 93, 55, 9.2f, LILAC, true);
-        String memory = s.memTotalBytes <= 0 ? NA : fmt("%.1f/%.1fG",
-                s.memUsedBytes / 1073741824.0, s.memTotalBytes / 1073741824.0);
-        label(c, memory, 94, 150, 55, 10.5f, INK, false);
-        label(c, "DDR", 151, 176, 55, 9.2f, LILAC, true);
-        label(c, temp(frame.ddrC), 176, 223, 55, 11.3f, INK, true);
-        line(c, 70, 66, 222, 66, .75f, RULE);
-        cpuRows(c);
-        int y = 209 + Math.max(0, frame.cores.size() - 8) * 14;
-        line(c, 70, y, 222, y, .75f, RULE);
-        label(c, "BAT", 68, 93, y + 11, 9.2f, GOLD, true);
-        label(c, decimal(s.volts, "%.2f V"), 95, 149, y + 11, 11, INK, false);
-        float watts = PanelCounters.power(s.volts, s.microamps);
-        label(c, decimal(watts, "%+.2f W"), 153, 223, y + 11, 11, INK, false);
-        rates(c, frame.storage, "读", "写", frame.readBps, frame.writeBps, y + 28);
-        rates(c, "NET", "↓", "↑", net.downBytesPerSec, net.upBytesPerSec, y + 45);
-        if (cooler != null) {
-            line(c, 10, y + 56, 222, y + 56, .75f, RULE);
-            label(c, "背夹", 6, 55, y + 67, 9, BLUE, true);
-            label(c, temp(cooler.clampTempC), 58, 104, y + 67, 10.5f, INK, false);
-            label(c, cooler.fanRpm + " RPM", 106, 168, y + 67, 10.5f, INK, false);
-            label(c, decimal(cooler.powerW, "%.1f W"), 170, 223, y + 67, 10.5f, INK, false);
+        float left = layout.side ? 68 : EDGE, right = WIDTH - EDGE;
+        if (layout.side) line(c, 62, 32, 62, layout.detailTop + layout.detailsHeight - 4, .7f, RULE);
+        int index = 0;
+        for (DisplayItem item : layout.summary) {
+            boolean single = index % 2 == 0 && index + 1 == layout.summary.size();
+            float mid = (left + right) / 2;
+            float x = index % 2 == 0 ? left : mid + 1;
+            float end = single || index % 2 == 1 ? right : mid - 1;
+            float y = layout.detailTop + 12 + (index / 2) * 17;
+            String title = switch (item) {
+                case CPU_TEMP -> "CPU";
+                case GPU_TEMP -> "GPU";
+                case MEMORY -> "RAM";
+                default -> "DDR";
+            };
+            label(c, title, x, x + 24, y, 9.2f, color(item), true);
+            label(c, stat(item, s), x + 25, end, y, item == MEMORY ? 10.5f : 11.3f, INK, item != MEMORY);
+            index++;
         }
+        if (layout.cores) cpuRows(c, left);
+        if (!layout.battery && !layout.disk && !layout.network) return;
+        if (layout.ratesTop > layout.detailTop) line(c, left, layout.ratesTop, right, layout.ratesTop, .75f, RULE);
+        float y = layout.ratesTop + 12;
+        if (layout.battery) {
+            label(c, "BAT", left, left + 25, y, 9.2f, GOLD, true);
+            boolean both = items.contains(VOLTAGE) && items.contains(POWER);
+            float mid = (left + 25 + right) / 2;
+            if (items.contains(VOLTAGE))
+                label(c, decimal(s.volts, "%.2f V"), left + 27, both ? mid : right, y, 11, INK, false);
+            if (items.contains(POWER))
+                label(c, watts(s), both ? mid : left + 27, right, y, 11, INK, true);
+            y += 17;
+        }
+        if (layout.disk) {
+            rates(c, left, y, frame.storage, "读", "写", frame.readBps, frame.writeBps);
+            y += 17;
+        }
+        if (layout.network) rates(c, left, y, "NET", items.contains(DOWN) ? "↓" : null,
+                items.contains(UP) ? "↑" : null, net.downBytesPerSec, net.upBytesPerSec);
     }
 
-    private void cpuRows(Canvas c) {
-        boolean inst = !frame.instructions.isEmpty();
+    private void coolerRow(Canvas c, float y) {
+        line(c, 10, y - 10, 222, y - 10, .75f, RULE);
+        label(c, "背夹", 6, 55, y, 9, BLUE, true);
+        label(c, temp(cooler.clampTempC), 58, 104, y, 10.5f, INK, false);
+        label(c, cooler.fanRpm + " RPM", 106, 168, y, 10.5f, INK, false);
+        label(c, decimal(cooler.powerW, "%.1f W"), 170, 223, y, 10.5f, INK, false);
+    }
+
+    private void cpuRows(Canvas c, float left) {
+        boolean inst = items.contains(INSTRUCTIONS) && !frame.instructions.isEmpty();
         float edge = inst ? 182 : 223;
-        label(c, "核", 68, 84, 76, 8.7f, FAINT, true);
-        label(c, "MHz", 85, 119, 76, 8.7f, FAINT, true);
-        label(c, "负载", 122, edge, 76, 8.7f, FAINT, true);
-        if (inst) label(c, "M 指令/s", 184, 223, 76, 8.5f, FAINT, true);
-        if (frame.cores.isEmpty()) label(c, "逐核数据不可用", 70, 222, 143, 10, FAINT, false);
+        float top = layout.coreTop;
+        if (!layout.summary.isEmpty()) line(c, left, top, 222, top, .75f, RULE);
+        label(c, "核", left, left + 16, top + 10, 8.7f, FAINT, true);
+        label(c, "MHz", left + 17, left + 51, top + 10, 8.7f, FAINT, true);
+        label(c, "负载", left + 54, edge, top + 10, 8.7f, FAINT, true);
+        if (inst) label(c, "M 指令/s", 184, 223, top + 10, 8.5f, FAINT, true);
+        float row = (layout.coreHeight - 23f) / Math.max(1, frame.cores.size());
+        if (frame.cores.isEmpty()) label(c, "逐核数据不可用", left, 222, top + 18 + row / 2, 10, FAINT, false);
         int index = 0;
-        float row = frame.cores.size() > 8 ? 14 : 120f / Math.max(1, frame.cores.size());
         String policy = null;
         boolean alternate = false;
         for (CpuDiagnostics.Core core : frame.cores.values()) {
-            float y = 84 + (index++ + .5f) * row;
+            float y = top + 18 + (index++ + .5f) * row;
             if (policy != null && !policy.equals(core.policy)) alternate = !alternate;
             policy = core.policy;
             int color = alternate ? BLUE : MINT;
             boolean off = "0".equals(core.online);
-            label(c, Integer.toString(core.id), 68, 84, y, 9.6f, color, true);
+            label(c, Integer.toString(core.id), left, left + 16, y, 9.6f, color, true);
             label(c, off ? "离线" : core.cur <= 0 ? NA : Long.toString(Math.round(core.cur / 1000.0)),
-                    85, 119, y, 10.6f, INK, false);
+                    left + 17, left + 51, y, 10.6f, INK, false);
             float load = off ? Float.NaN : frame.loads.getOrDefault(core.id, Float.NaN);
-            float end = edge - 34;
-            line(c, 124, y, end, y, 3.8f, TRACK);
+            float start = left + 56, end = edge - 34;
+            line(c, start, y, end, y, 3.8f, TRACK);
             if (Float.isFinite(load) && load > 0)
-                line(c, 124, y, 124 + (end - 124) * load / 100, y, 3.8f, color);
+                line(c, start, y, start + (end - start) * load / 100, y, 3.8f, color);
             label(c, percent(load), edge - 30, edge, y, 10.1f, INK, false);
             if (inst) label(c, off ? NA : decimal(frame.instructions.getOrDefault(core.id, Float.NaN), "%.0f"),
                     185, 223, y, 9.8f, SUB, false);
         }
     }
 
-    private void rates(Canvas c, String label, String left, String right, double down, double up, int y) {
-        label(c, label, 68, 93, y, 9.2f, SUB, true);
-        label(c, left, 95, 106, y, 10, MINT, true);
-        label(c, speed(down), 107, 155, y, 10.2f, INK, false);
-        label(c, right, 159, 170, y, 10, BLUE, true);
-        label(c, speed(up), 171, 223, y, 10.2f, INK, false);
+    private void rates(Canvas c, float left, float y, String title, String first, String second,
+                       double down, double up) {
+        float start = left + 27, right = WIDTH - EDGE, mid = (start + right) / 2;
+        label(c, title, left, left + 25, y, 9.2f, SUB, true);
+        if (first != null) {
+            label(c, first, start, start + 12, y, 10, MINT, true);
+            label(c, speed(down), start + 13, second == null ? right : mid - 2, y, 10.2f, INK, false);
+        }
+        if (second != null) {
+            float x = first == null ? start : mid + 1;
+            label(c, second, x, x + 12, y, 10, BLUE, true);
+            label(c, speed(up), x + 13, right, y, 10.2f, INK, false);
+        }
     }
 
     private void line(Canvas c, float x, float y, float x2, float y2, float stroke, int color) {

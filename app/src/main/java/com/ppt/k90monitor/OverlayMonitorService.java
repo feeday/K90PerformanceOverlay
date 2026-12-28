@@ -29,7 +29,10 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.util.EnumSet;
 import java.util.Locale;
+
+import static com.ppt.k90monitor.DisplayItem.*;
 
 public class OverlayMonitorService extends Service {
     public static final String PREFS = "k90_monitor_prefs";
@@ -67,6 +70,7 @@ public class OverlayMonitorService extends Service {
     private RedMagicBridgeReader redMagic;
     private NetworkDisplayReader netDisplay;
     private SharedPreferences prefs;
+    private EnumSet<DisplayItem> visible;
     private CameraDock dock;
     private CutoutLayout.Readout compact;
     private boolean detached, draggingOut, dockFailed;
@@ -91,6 +95,14 @@ public class OverlayMonitorService extends Service {
     private int oldFreeX, oldFreeY, panelWidth, panelHeight, revision;
     private final SharedPreferences.OnSharedPreferenceChangeListener modeListener = (settings, key) -> {
         if (destroyed) return;
+        String mode = displayMode(settings);
+        if (KEY_MODE.equals(key) || DisplayItem.key(mode).equals(key)) {
+            visible = DisplayItem.read(settings, mode);
+            if (MODE_PANEL.equals(mode) && panelFrame != null) {
+                if (!visible.contains(CHAT)) chat.hideInput();
+                fitPanel();
+            }
+        }
         if (KEY_MODE.equals(key) && !MODE_PANEL.equals(displayMode(settings)) && chat != null) chat.reset();
         if (KEY_ROOT.equals(key) || KEY_MODE.equals(key)) {
             revision++;
@@ -126,7 +138,8 @@ public class OverlayMonitorService extends Service {
         @Override public void run() {
             if (destroyed) return;
             final int request = revision;
-            boolean dashboard = MODE_PANEL.equals(displayMode(prefs));
+            String mode = displayMode(prefs);
+            boolean dashboard = MODE_PANEL.equals(mode);
             if (dashboard) {
                 boolean awake = interactive();
                 panelRoot.configure(awake, prefs.getBoolean(KEY_ROOT, false));
@@ -141,7 +154,7 @@ public class OverlayMonitorService extends Service {
                     PanelRoot.Sample extra = dashboard ? panelRoot.current(now) : null;
                     String access = dashboard ? panelRoot.status(now) : "";
                     PanelReader.Frame frame = dashboard ? panelReader.read(reader, extra) : null;
-                    MetricReader.Snapshot s = frame != null ? frame.metrics : reader.read();
+                    MetricReader.Snapshot s = frame != null ? frame.metrics : reader.read(MODE_TEMP.equals(mode));
                     RedMagicBridgeReader.State r = redMagic.read();
                     NetworkDisplayReader.State n = netDisplay.read();
                     handler.post(() -> {
@@ -167,6 +180,7 @@ public class OverlayMonitorService extends Service {
         redMagic = new RedMagicBridgeReader(this);
         netDisplay = new NetworkDisplayReader(this);
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        visible = DisplayItem.read(prefs, displayMode(prefs));
         createNotificationChannel();
         startForeground(NOTIFICATION_ID, buildNotification());
         if (!Settings.canDrawOverlays(this)) {
@@ -299,14 +313,7 @@ public class OverlayMonitorService extends Service {
         if (MODE_TEMP.equals(mode)) {
             if (footer != null) footer.setVisibility(View.GONE);
             if (ftpInfo != null) ftpInfo.setVisibility(View.GONE);
-            String f = Float.isFinite(s.cpuFreqMHz) && s.cpuFreqMHz > 0f
-                    ? String.format(Locale.US, "%.2f", s.cpuFreqMHz / 1000f) : "";
-            String down = Double.isFinite(n.downBytesPerSec) && n.downBytesPerSec >= 0
-                    ? compactSpeed(n.downBytesPerSec) : "";
-            String up = Double.isFinite(n.upBytesPerSec) && n.upBytesPerSec >= 0
-                    ? compactSpeed(n.upBytesPerSec) : "";
-            compact = new CutoutLayout.Readout(f, compactTemp(s.cpuTempC), compactTemp(s.gpuTempC),
-                    compactTemp(s.batteryTempC), hasLiveRedMagic ? compactTemp(r.clampTempC) : "", down, up);
+            compact = readout(s, n, hasLiveRedMagic ? r.clampTempC : Float.NaN, visible);
             renderCompact();
             return;
         }
@@ -320,22 +327,55 @@ public class OverlayMonitorService extends Service {
         text.setTextSize(12);
         text.setMaxLines(Integer.MAX_VALUE);
         text.setMaxWidth(Integer.MAX_VALUE);
-        if (footer != null) footer.setVisibility(View.VISIBLE);
+        footer.setVisibility(visible.contains(FTP) ? View.VISIBLE : View.GONE);
         updateFtpUi();
-
-        String cpu = String.format(Locale.US, "CPU %s  %s  %s", pct(s.cpuUsage), freq(s.cpuFreqMHz), temp(s.cpuTempC));
-        String thermal = String.format(Locale.US, "GPU %s   BAT %s", temp(s.gpuTempC), temp(s.batteryTempC));
-        String mem = String.format(Locale.US, "RAM %s / %s  %s", gb(s.memUsedBytes), gb(s.memTotalBytes), pct(s.memUsage));
-        String net = "NET ↓" + speed(n.downBytesPerSec) + "  ↑" + speed(n.upBytesPerSec);
         StringBuilder out = new StringBuilder();
-        out.append(cpu).append('\n').append(thermal).append('\n').append(mem).append('\n').append(net);
-        if (hasLiveRedMagic) {
-            out.append("\n\nREDMAGIC")
-                    .append("\nFAN ").append(rpm(r.fanRpm))
-                    .append("   CLAMP ").append(temp(r.clampTempC))
-                    .append("\nPWR ").append(RedMagicBridgeReader.formatPower(r.powerW));
+        addLine(out, "CPU", visible.contains(LOAD) ? pct(s.cpuUsage) : null,
+                visible.contains(CLOCK) ? freq(s.cpuFreqMHz) : null,
+                visible.contains(CPU_TEMP) ? temp(s.cpuTempC) : null);
+        addLine(out, "", visible.contains(GPU_TEMP) ? "GPU " + temp(s.gpuTempC) : null,
+                visible.contains(BAT_TEMP) ? "BAT " + temp(s.batteryTempC) : null);
+        if (visible.contains(MEMORY)) addLine(out, "RAM", gb(s.memUsedBytes) + " / " + gb(s.memTotalBytes), pct(s.memUsage));
+        if (visible.contains(DDR)) addLine(out, "DDR", temp(s.ddrC));
+        addLine(out, "NET", visible.contains(DOWN) ? "↓" + speed(n.downBytesPerSec) : null,
+                visible.contains(UP) ? "↑" + speed(n.upBytesPerSec) : null);
+        if (hasLiveRedMagic && visible.contains(COOLER)) {
+            addLine(out, "REDMAGIC", temp(r.clampTempC));
+            addLine(out, "FAN", rpm(r.fanRpm), "PWR " + RedMagicBridgeReader.formatPower(r.powerW));
         }
         text.setText(out.toString());
+        overlay.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED);
+        int x = lp.x, y = lp.y;
+        clampFreePosition(screenWidthPx());
+        if (x != lp.x || y != lp.y) updateWindow();
+    }
+
+    private static void addLine(StringBuilder out, String title, String... values) {
+        boolean first = true;
+        for (String value : values) {
+            if (value == null) continue;
+            if (first) {
+                if (out.length() > 0) out.append('\n');
+                if (!title.isEmpty()) out.append(title).append(' ');
+                first = false;
+            } else out.append("  ");
+            out.append(value);
+        }
+    }
+
+    static CutoutLayout.Readout readout(MetricReader.Snapshot s, NetworkDisplayReader.State n, float cooler,
+                                        EnumSet<DisplayItem> items) {
+        String frequency = !items.contains(CLOCK) ? null : Float.isFinite(s.cpuFreqMHz) && s.cpuFreqMHz > 0
+                ? String.format(Locale.US, "%.2f", s.cpuFreqMHz / 1000f) : "—";
+        boolean thermal = items.contains(CPU_TEMP) || items.contains(GPU_TEMP)
+                || items.contains(BAT_TEMP) || items.contains(DDR);
+        String average = thermal ? CutoutLayout.mean(items.contains(CPU_TEMP) ? s.cpuTempC : Float.NaN,
+                items.contains(GPU_TEMP) ? s.gpuTempC : Float.NaN, items.contains(BAT_TEMP) ? s.batteryTempC : Float.NaN,
+                items.contains(DDR) ? s.ddrC : Float.NaN) : null;
+        return new CutoutLayout.Readout(frequency, average,
+                items.contains(COOLER) && Float.isFinite(cooler) ? Math.round(cooler) + "°" : null,
+                items.contains(DOWN) ? compactSpeed(n.downBytesPerSec) : null,
+                items.contains(UP) ? compactSpeed(n.upBytesPerSec) : null);
     }
 
     private void showPanel(PanelReader.Frame frame, String access, RedMagicBridgeReader.State cooler,
@@ -354,11 +394,11 @@ public class OverlayMonitorService extends Service {
             text.setVisibility(View.GONE);
             panel.setVisibility(View.VISIBLE);
             ((LinearLayout) overlay).setGravity(Gravity.CENTER_HORIZONTAL);
-            footer.setPadding(dp(10), 0, dp(4), dp(3));
             ftpInfo.setPadding(dp(10), dp(3), dp(4), dp(2));
             close.setText("轻触收起 · 长按关闭");
-            close.setSingleLine(true);
-            close.setAutoSizeTextTypeUniformWithConfiguration(7, 10, 1, android.util.TypedValue.COMPLEX_UNIT_DIP);
+            close.setMaxLines(1);
+            close.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+            close.setAutoSizeTextTypeUniformWithConfiguration(7, 9, 1, android.util.TypedValue.COMPLEX_UNIT_DIP);
             footer.setGravity(Gravity.CENTER_VERTICAL);
             close.setLayoutParams(new LinearLayout.LayoutParams(0, dp(22), 1));
             footer.getLayoutParams().width = -1;
@@ -390,6 +430,8 @@ public class OverlayMonitorService extends Service {
         ftpInfo.setPadding(0, dp(5), 0, 0);
         ftpInfo.setMaxWidth(Integer.MAX_VALUE);
         close.setAutoSizeTextTypeWithDefaults(TextView.AUTO_SIZE_TEXT_TYPE_NONE);
+        ftpToggle.setTextSize(10);
+        close.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         close.setTextSize(9);
         close.setLayoutParams(new LinearLayout.LayoutParams(-2, -2));
         footer.getLayoutParams().width = -2;
@@ -413,23 +455,17 @@ public class OverlayMonitorService extends Service {
         // Temporarily use the compact rings above the keyboard, without changing the saved fold or position.
         boolean typing = chat.editing();
         boolean compactPanel = folded || typing;
-        chat.setVisibility(View.VISIBLE);
-        footer.setVisibility(compactPanel ? View.GONE : View.VISIBLE);
-        ftpInfo.setVisibility(!compactPanel && FtpServerService.isRunning() ? View.VISIBLE : View.GONE);
+        chat.setVisibility(visible.contains(CHAT) ? View.VISIBLE : View.GONE);
+        boolean showFtp = !compactPanel && visible.contains(FTP);
+        footer.setVisibility(showFtp ? View.VISIBLE : View.GONE);
+        ftpInfo.setVisibility(showFtp && FtpServerService.isRunning() ? View.VISIBLE : View.GONE);
         int zoom = prefs.getInt(KEY_ZOOM, 90);
         int width = Math.max(1, Math.min(panelWidth - dp(6), dp(PanelView.WIDTH) * zoom / 100));
-        lp.width = width;
-        chat.fit(folded, width);
-        ftpInfo.setMaxWidth(width);
-        int exact = View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY);
-        int height = panelHeight - dp(6);
-        for (View part : new View[]{chat, footer, ftpInfo}) {
-            if (part.getVisibility() == View.GONE) continue;
-            part.measure(exact, View.MeasureSpec.UNSPECIFIED);
-            height -= part.getMeasuredHeight();
-        }
-        panel.update(panelFrame, panelCooler, panelNet, panelAccess, compactPanel, zoom, width, Math.max(1, height));
-        overlay.measure(exact, View.MeasureSpec.UNSPECIFIED);
+        measurePanel(width, compactPanel, zoom);
+        // In landscape the height limit can shrink the drawing surface further.
+        // Refit the input and footer to its actual width, keeping a usable tap area.
+        int fitted = Math.max(dp(116), panel.getMeasuredWidth());
+        if (fitted + 1 < width) measurePanel(fitted, compactPanel, zoom);
         if (!panelDragging) {
             String key = panelPositionKey();
             lp.x = Math.round(prefs.getFloat(key + "x", .96f) * (panelWidth - overlay.getMeasuredWidth()));
@@ -438,6 +474,24 @@ public class OverlayMonitorService extends Service {
         }
         clampPanel();
         updateWindow();
+    }
+
+    private void measurePanel(int width, boolean compactPanel, int zoom) {
+        int edge = Math.round(width * (float) PanelView.EDGE / PanelView.WIDTH);
+        footer.setPadding(edge, 0, edge, dp(2));
+        ftpToggle.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, Math.max(dp(8), Math.min(dp(10), width * .05f)));
+        lp.width = width;
+        if (visible.contains(CHAT)) chat.fit(compactPanel, width);
+        ftpInfo.setMaxWidth(width);
+        int exact = View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY);
+        int height = panelHeight - dp(6);
+        for (View part : new View[]{chat, footer, ftpInfo}) {
+            if (part.getVisibility() == View.GONE) continue;
+            part.measure(exact, View.MeasureSpec.UNSPECIFIED);
+            height -= part.getMeasuredHeight();
+        }
+        panel.update(panelFrame, panelCooler, panelNet, panelAccess, compactPanel, zoom, width, Math.max(1, height), visible);
+        overlay.measure(exact, View.MeasureSpec.UNSPECIFIED);
     }
 
     private String panelPositionKey() { return panelWidth > panelHeight ? "panel_land_" : "panel_port_"; }
@@ -502,7 +556,8 @@ public class OverlayMonitorService extends Service {
                 String addr = "ftp://" + FtpServerService.getLanIp() + ":" + port;
                 ftpInfo.setText(addr + "\n连接 " + FtpServerService.getActiveConnections()
                         + "  ↓" + speed(ftpDownBps) + "  ↑" + speed(ftpUpBps));
-                ftpInfo.setVisibility(panelFrame != null && (folded || chat.editing()) ? View.GONE : View.VISIBLE);
+                boolean show = visible.contains(FTP) && (panelFrame == null || (!folded && !chat.editing()));
+                ftpInfo.setVisibility(show ? View.VISIBLE : View.GONE);
             }
         } else {
             ftpToggle.setText("FTP:关");
@@ -535,10 +590,6 @@ public class OverlayMonitorService extends Service {
         lastFtpSampleMs = 0L;
         ftpDownBps = 0d;
         ftpUpBps = 0d;
-    }
-
-    private String compactTemp(float c) {
-        return Float.isFinite(c) ? Integer.toString(Math.round(c)) : "";
     }
 
     @Override public void onConfigurationChanged(Configuration config) {
@@ -619,7 +670,8 @@ public class OverlayMonitorService extends Service {
     }
 
     // Short B/s, KiB/s, MiB/s and GiB/s labels for the compact window.
-    private String compactSpeed(double bps) {
+    private static String compactSpeed(double bps) {
+        if (!Double.isFinite(bps) || bps < 0) return "—";
         String[] units = {"B", "K", "M", "G"};
         int unit = 0;
         while (bps >= 1024 && unit < units.length - 1) { bps /= 1024; unit++; }

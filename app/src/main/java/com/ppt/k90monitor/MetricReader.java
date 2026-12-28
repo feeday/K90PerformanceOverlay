@@ -11,10 +11,6 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileReader;
 import java.io.InputStreamReader;
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.Comparator;
-import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
@@ -42,17 +38,24 @@ public class MetricReader {
         this.context = context.getApplicationContext();
     }
 
-    public Snapshot read() {
+    Snapshot read(boolean compact) {
         Snapshot s = new Snapshot();
-        s.cpuUsage = readCpuUsage();
-        s.cpuFreqMHz = readCpuMaxCurrentFreqMHz();
-        s.cpuTempC = readThermalTemp(new String[]{"cpu", "cpuss", "cpu-", "cpu_"});
-        s.gpuUsage = readGpuUsage();
-        s.gpuFreqMHz = readGpuFreqMHz();
-        s.gpuTempC = readThermalTemp(new String[]{"gpu", "gpuss", "gpu-", "gpu_"});
-        readMemory(s);
+        if (!compact) {
+            s.cpuUsage = readCpuUsage();
+            readMemory(s);
+        }
+        s.addHardware(cpuDiagnostics.samplePanel(null));
         s.batteryTempC = readBatteryTemp();
         return s;
+    }
+
+    static PanelCounters.Flow batteryFlow(int status, int plugged) {
+        // Unplugging can reach the battery broadcast before STATUS changes.
+        if (plugged == 0 || status == BatteryManager.BATTERY_STATUS_DISCHARGING)
+            return PanelCounters.Flow.DISCHARGING;
+        if (status == BatteryManager.BATTERY_STATUS_CHARGING) return PanelCounters.Flow.CHARGING;
+        // A cable alone does not establish that energy is entering the battery.
+        return PanelCounters.Flow.UNKNOWN;
     }
 
     // The dashboard collects CPU and thermal data together in PanelReader.
@@ -65,6 +68,8 @@ public class MetricReader {
         try {
             Intent i = context.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
             if (i != null) {
+                s.flow = batteryFlow(i.getIntExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_UNKNOWN),
+                        i.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1));
                 int level = i.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
                 int scale = i.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
                 if (level >= 0 && scale > 0 && level <= scale) s.batteryLevel = level * 100f / scale;
@@ -220,11 +225,6 @@ public class MetricReader {
         return Float.NaN;
     }
 
-    private float readCpuMaxCurrentFreqMHz() {
-        long peak = cpuDiagnostics.sample(false, null).peak();
-        return peak > 0 ? peak / 1000f : Float.NaN;
-    }
-
     private float readGpuUsage() {
         // Direct Qualcomm percentage nodes.
         String[] percentPaths = {
@@ -359,31 +359,6 @@ public class MetricReader {
         return raw;                                      // MHz
     }
 
-    private float readThermalTemp(String[] keywords) {
-        File root = new File("/sys/class/thermal");
-        File[] zones = root.listFiles((dir, name) -> name.startsWith("thermal_zone"));
-        if (zones == null) return Float.NaN;
-
-        List<TempCandidate> matches = new ArrayList<>();
-        for (File zone : zones) {
-            String type = readFirstLine(zone.getAbsolutePath() + "/type");
-            if (type == null) continue;
-            String t = type.toLowerCase(Locale.US);
-            if (t.contains("cooling") || t.contains("limit")) continue;
-            boolean hit = false;
-            for (String k : keywords) {
-                if (t.contains(k)) { hit = true; break; }
-            }
-            if (!hit) continue;
-            long raw = readLong(zone.getAbsolutePath() + "/temp");
-            float c = normalizeTemp(raw);
-            if (Float.isFinite(c) && c >= -40 && c <= 150) matches.add(new TempCandidate(type, c));
-        }
-        if (matches.isEmpty()) return Float.NaN;
-        TempCandidate hottest = Collections.max(matches, Comparator.comparingDouble(a -> a.temp));
-        return hottest.temp;
-    }
-
     private void readMemory(Snapshot s) {
         try {
             ActivityManager am = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
@@ -407,10 +382,6 @@ public class MetricReader {
         } catch (Throwable ignored) {
             return Float.NaN;
         }
-    }
-
-    private static float normalizeTemp(long raw) {
-        return CpuDiagnostics.celsius(Long.toString(raw));
     }
 
     private static String readFirstLine(String path) {
@@ -439,12 +410,6 @@ public class MetricReader {
         return Math.max(0f, Math.min(100f, v));
     }
 
-    private static class TempCandidate {
-        final String name;
-        final float temp;
-        TempCandidate(String name, float temp) { this.name = name; this.temp = temp; }
-    }
-
     public static class Snapshot {
         public float cpuUsage = Float.NaN;
         public float cpuFreqMHz = Float.NaN;
@@ -459,5 +424,24 @@ public class MetricReader {
         public float batteryTempC = Float.NaN;
         float batteryLevel = Float.NaN, volts = Float.NaN;
         long microamps = Integer.MIN_VALUE;
+        PanelCounters.Flow flow = PanelCounters.Flow.UNKNOWN;
+        float ddrC = Float.NaN;
+
+        // Keep exactly one reading per component, even with many CPU thermal zones.
+        void addHardware(CpuDiagnostics.Reading hw) {
+            long peak = hw.peak();
+            if (peak > 0) cpuFreqMHz = peak / 1000f;
+            for (CpuDiagnostics.Zone z : hw.zones) {
+                if (!Float.isFinite(z.temp)) continue;
+                String name = z.type.toLowerCase(Locale.ROOT);
+                if (CpuDiagnostics.cpuZone(name)) cpuTempC = hotter(cpuTempC, z.temp);
+                else if (name.contains("gpu")) gpuTempC = hotter(gpuTempC, z.temp);
+                else if (name.contains("ddr") || name.contains("dram")) ddrC = hotter(ddrC, z.temp);
+            }
+        }
+
+        private static float hotter(float prior, float value) {
+            return Float.isFinite(prior) ? Math.max(prior, value) : value;
+        }
     }
 }

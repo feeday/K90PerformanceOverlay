@@ -26,7 +26,7 @@ final class PanelReader {
         final MetricReader.Snapshot metrics;
         final Map<Integer, CpuDiagnostics.Core> cores = new TreeMap<>();
         final Map<Integer, Float> loads = new HashMap<>(), instructions = new HashMap<>();
-        float ddrC = Float.NaN, ddrMHz = Float.NaN, fps = Float.NaN;
+        float ddrMHz = Float.NaN, fps = Float.NaN;
         String fpsHint = "—";
         double readBps = Double.NaN, writeBps = Double.NaN;
         String storage = "I/O";
@@ -54,15 +54,8 @@ final class PanelReader {
             privileged = new PanelCounters.Cpu();
         }
         CpuDiagnostics.Reading hw = diagnostics.samplePanel(root);
-        if (hw.peak() > 0) s.cpuFreqMHz = hw.peak() / 1000f;
+        s.addHardware(hw);
         for (CpuDiagnostics.Core core : hw.cores) frame.cores.put(core.id, core);
-        for (CpuDiagnostics.Zone z : hw.zones) {
-            if (!Float.isFinite(z.temp)) continue;
-            String name = z.type.toLowerCase(Locale.ROOT);
-            if (CpuDiagnostics.cpuZone(name)) s.cpuTempC = hotter(s.cpuTempC, z.temp);
-            if (name.contains("gpu")) s.gpuTempC = hotter(s.gpuTempC, z.temp);
-            if (name.contains("ddr") || name.contains("dram")) frame.ddrC = hotter(frame.ddrC, z.temp);
-        }
         sampleCpu(frame, hw.cores, extra, now, reader);
         for (String node : new String[]{PanelRoot.DMC, PanelRoot.MCCC}) {
             long hz = PanelCounters.number(CpuDiagnostics.value(node, root));
@@ -73,10 +66,6 @@ final class PanelReader {
         }
         sampleDisk(frame, extra, now);
         return frame;
-    }
-
-    private static float hotter(float prior, float value) {
-        return Float.isFinite(prior) ? Math.max(prior, value) : value;
     }
 
     private static void supplement(MetricReader.Snapshot s, Map<String, String> values) {

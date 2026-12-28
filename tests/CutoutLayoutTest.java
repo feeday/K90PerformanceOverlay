@@ -96,31 +96,24 @@ public final class CutoutLayoutTest {
         check(CutoutLayout.fit(1080, 2340, 3, new Box(340, 0, 740, 110)) == null, "Wide notch");
         check(CutoutLayout.fit(1080, 2340, 3, new Box(487, -5, 590, 86)) == null, "Invalid bounds");
 
-        Readout r = new Readout("2.44", "41", "40", "34", "", "1009B", "1.3K");
-        check(r.top.equals("F:2.44G C:41 G:40") && r.bottom.equals("B:34 ↓1009B ↑1.3K"), "Free mode");
-        check(r.frequency.label.equals("F") && r.frequency.value.equals("2.44"), "Isolated frequency");
-        check(r.temperatures.length == 3 && r.temperatures[0].label.equals("C")
-                && r.temperatures[0].value.equals("41") && r.temperatures[1].label.equals("G")
-                && r.temperatures[1].value.equals("40") && r.temperatures[2].label.equals("B")
-                && r.temperatures[2].value.equals("34"), "CPU, GPU, battery on the top row");
-        check(r.rates.length == 2 && r.rates[0].label.equals("↓") && r.rates[0].value.equals("1009")
-                && r.rates[0].unit.equals("B") && r.rates[1].label.equals("↑")
-                && r.rates[1].value.equals("1.3") && r.rates[1].unit.equals("K"), "Both rates on one row");
-        r = new Readout("", "105", "", "43", "-12", "", "");
-        check(r.text().equals("C:105\nB:43 R:-12"), "Missing fields or negative cooler");
-        check(r.rates.length == 0 && r.temperatures.length == 3 && r.temperatures[1].label.equals("B")
-                && r.temperatures[2].value.equals("-12"), "No gap for unavailable GPU or network");
-        r = new Readout("1.02", "42", "41", "37", "", "0B", "0B");
-        check(r.temperatures.length == 3 && r.rates.length == 2 && r.rates[0].value.equals("0")
-                && r.rates[1].value.equals("0"), "Idle network is still a reading");
-        r = new Readout("1.79", "42", "40", "33", "-3", "2.0M", "1.2G");
-        check(r.temperatures.length == 4 && r.temperatures[3].label.equals("R")
-                && r.temperatures[3].value.equals("-3"), "Cooler belongs after battery");
-        check(r.text().equals("F:1.79G C:42 G:40\nB:33 R:-3 ↓2.0M ↑1.2G"), "Free mode with cooler");
-        r = new Readout("", "", "", "", "", "", "38K");
-        check(r.frequency.value.isEmpty() && r.temperatures.length == 0 && r.rates.length == 1
-                && r.rates[0].label.equals("↑") && r.text().equals("↑38K"), "Upload only");
-        check(new Readout("", "", "", "", "", "", "").text().equals("—"), "Missing values");
+        check(CutoutLayout.mean(41.7f, 38.8f, 33.3f, 38.6f).equals("38°"), "Four sensors");
+        check(CutoutLayout.mean(30.4f, 30.4f, 31.4f, Float.NaN).equals("31°"), "Round once");
+        check(CutoutLayout.mean(Float.NaN, 38, Float.POSITIVE_INFINITY, 300).equals("38°"), "One sensor");
+        check(CutoutLayout.mean(Float.NaN, 170, -80).equals("—"), "No valid sensor");
+        Readout r = new Readout("1.56", "35°", null, "114K", "2.7K");
+        check(r.text().equals("F:1.56G ↓114K\n均温 35° ↑2.7K"), "Free rows");
+        check(r.rates.length == 2 && r.rates[0].down && !r.rates[1].down
+                && r.rates[0].value.equals("114") && r.rates[1].unit.equals("K"), "Download above upload");
+        r = new Readout(null, "38°", "-12°", null, "0B");
+        check(r.averageOnLeft() && r.text().equals("均温 38° R:-12° ↑0B"), "No clock, idle upload");
+        check(r.rates.length == 1 && !r.rates[0].down && r.rates[0].value.equals("0"), "Upload only");
+        CutoutLayout portrait = CutoutLayout.fit(943, 2048, 2.4f, inset);
+        CutoutLayout one = portrait.forReadout(new Readout("1.02", null, null, null, null));
+        check(one.lensX == portrait.lensX && one.frame.right < portrait.frame.right
+                && one.frame.right >= one.lensX + one.radius, "Clock only");
+        one = portrait.forReadout(new Readout(null, null, null, "—", "—"));
+        check(one.lensX == portrait.lensX && one.frame.left > portrait.frame.left
+                && one.frame.left <= one.lensX - one.radius, "Rates only");
         System.out.println("PASS: four orientations, bezel offsets, " + cases + " fallback layouts and readouts");
     }
 }

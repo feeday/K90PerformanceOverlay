@@ -108,10 +108,18 @@ final class PanelCounters {
         return busy >= 0 && busy <= total && total > 0 ? 100f * busy / total : Float.NaN;
     }
 
-    static float power(float volts, long microamps) {
+    enum Flow { CHARGING, DISCHARGING, UNKNOWN }
+
+    // Android and vendor sysfs may disagree on current polarity. Establish the
+    // direction separately, after validating the raw current (including MIN_VALUE).
+    static float power(float volts, long microamps, Flow flow) {
         if (!(volts >= 2 && volts <= 12) || microamps < -50_000_000L || microamps > 50_000_000L)
             return Float.NaN;
-        return volts * microamps / 1_000_000f;
+        if (microamps == 0) return 0;
+        float magnitude = volts * Math.abs(microamps) / 1_000_000f;
+        if (flow == Flow.CHARGING) return magnitude;
+        if (flow == Flow.DISCHARGING) return -magnitude;
+        return Float.NaN;
     }
 
     /** SurfaceFlinger latency triplets contain desired, actual present, ready (CLOCK_MONOTONIC ns). */

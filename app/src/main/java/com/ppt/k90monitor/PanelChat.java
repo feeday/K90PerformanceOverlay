@@ -87,6 +87,8 @@ final class PanelChat extends LinearLayout implements VoiceSession.Listener {
         input.setHintTextColor(MUTED);
         input.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
         input.setPadding(dp(8), 0, dp(7), 0);
+        input.setMinHeight(0);
+        input.setMinimumHeight(0);
         input.setMinWidth(0);
         input.setMinimumWidth(0);
         input.setBackground(field(false));
@@ -106,7 +108,11 @@ final class PanelChat extends LinearLayout implements VoiceSession.Listener {
         send.setGravity(Gravity.CENTER);
         send.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11);
         send.setTypeface(Typeface.DEFAULT_BOLD);
-        send.setSingleLine(true);
+        // A horizontally scrolling TextView can keep its old scroll offset when
+        // its centered label becomes an icon. Keep the action in local coordinates.
+        send.setMaxLines(1);
+        send.setHorizontallyScrolling(false);
+        send.setIncludeFontPadding(false);
         send.setPadding(0, 0, 0, 0);
         send.setMinimumWidth(0);
         send.setMinWidth(0);
@@ -139,17 +145,24 @@ final class PanelChat extends LinearLayout implements VoiceSession.Listener {
 
     // Both modes use the same input, preserving the draft and the active turn on fold.
     void fit(boolean folded, int width) {
-        if (compact == folded && rowWidth == width) return;
-        compact = folded;
+        // Size the control by the measured window, including small landscape screens.
+        boolean slim = folded || width < dp(200);
+        if (compact == slim && rowWidth == width) return;
+        compact = slim;
         rowWidth = width;
-        int height = compact ? Math.max(dp(20), Math.min(dp(24), Math.round(width * .105f))) : dp(34);
-        input.setIncludeFontPadding(!compact);
-        input.setTextSize(TypedValue.COMPLEX_UNIT_DIP, compact ? 11 : 12);
+        int height = compact ? Math.max(dp(20), Math.min(dp(24), Math.round(width * .11f)))
+                : Math.min(dp(34), Math.round(width * .135f));
+        input.setIncludeFontPadding(false);
+        input.setTextSize(TypedValue.COMPLEX_UNIT_PX, compact
+                ? Math.max(dp(9), Math.min(dp(11), height * .48f)) : Math.min(dp(12), height * .4f));
         input.getLayoutParams().height = height;
         LayoutParams action = (LayoutParams) send.getLayoutParams();
-        action.width = compact ? height + dp(6) : dp(62);
+        action.width = compact ? Math.min(width / 3, height + dp(6)) : Math.min(dp(62), Math.round(width * .27f));
+        send.setTextSize(TypedValue.COMPLEX_UNIT_PX, Math.min(dp(11), action.width / 5f));
         action.height = height;
         action.setMarginStart(compact ? 0 : dp(5));
+        action.resolveLayoutDirection(getLayoutDirection());
+        send.setLayoutParams(action);
         styleField();
         updateAction();
         requestLayout();
@@ -167,7 +180,8 @@ final class PanelChat extends LinearLayout implements VoiceSession.Listener {
             input.setPadding(dp(9), 0, dp(1), 0);
         } else {
             setBackground(null);
-            setPadding(dp(7), dp(2), dp(7), dp(3));
+            int edge = Math.round(rowWidth * (float) PanelView.EDGE / PanelView.WIDTH);
+            setPadding(edge, dp(1), edge, dp(3));
             input.setBackground(field(editing));
             input.setPadding(dp(8), 0, dp(7), 0);
         }
@@ -278,6 +292,7 @@ final class PanelChat extends LinearLayout implements VoiceSession.Listener {
 
         ActionButton(Context context) {
             super(context);
+            setWillNotDraw(false);
             paint.setStrokeCap(Paint.Cap.ROUND);
             paint.setStrokeWidth(1.7f);
         }
@@ -288,7 +303,11 @@ final class PanelChat extends LinearLayout implements VoiceSession.Listener {
             canvas.save();
             canvas.translate((getWidth() - getHeight()) / 2f, 0);
             canvas.scale(unit, unit);
-            paint.setColor(getCurrentTextColor());
+            // A solid disc stays visible on ROMs which tint or dim an empty text button.
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(stop ? 0xffffcd86 : MINT);
+            canvas.drawCircle(12, 12, 10.1f, paint);
+            paint.setColor(0xff0c2930);
             if (stop) {
                 paint.setStyle(Paint.Style.FILL);
                 canvas.drawRoundRect(7, 7, 17, 17, 2, 2, paint);
@@ -318,6 +337,13 @@ final class PanelChat extends LinearLayout implements VoiceSession.Listener {
     @Override public void memoryWarning() { notice("本次回答未能保存，仍会继续朗读。"); }
 
     private void notice(String message) { Toast.makeText(getContext(), message, Toast.LENGTH_LONG).show(); }
+
+    void hideInput() {
+        String draft = input.length() == 0 ? pending : input.getText().toString();
+        reset();
+        input.setText(draft);
+        setVisibility(GONE);
+    }
 
     void reset() {
         finishEditing();

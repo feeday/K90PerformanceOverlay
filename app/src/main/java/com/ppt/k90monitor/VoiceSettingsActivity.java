@@ -55,7 +55,7 @@ public final class VoiceSettingsActivity extends UiKit {
         }
         LinearLayout root = column();
         text(root, "融合仪表 · 对话与朗读", 21);
-        text(root, "用系统输入法提问，点「语音发送」后自动朗读。无需录音权限。", 13);
+        text(root, "用系统输入法提问，点框内话筒或「语音发送」后自动朗读。可在融合仪表的「自定义显示项」中打开输入条。无需录音权限。", 13);
         ScrollView scroll = new ScrollView(this);
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         LinearLayout form = section(scroll);
