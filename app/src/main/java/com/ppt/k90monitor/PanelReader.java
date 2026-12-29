@@ -22,12 +22,17 @@ final class PanelReader {
     private PanelCounters.Cpu privileged = new PanelCounters.Cpu();
     private final PanelCounters.Disk disk = new PanelCounters.Disk();
 
+    private String lastFpsPackage = "";
+    private long lastFpsAt = Long.MIN_VALUE;
+    private float lastFps = Float.NaN;
+
     static final class Frame {
         final MetricReader.Snapshot metrics;
         final Map<Integer, CpuDiagnostics.Core> cores = new TreeMap<>();
         final Map<Integer, Float> loads = new HashMap<>(), instructions = new HashMap<>();
         float ddrMHz = Float.NaN, fps = Float.NaN;
         String fpsHint = "—";
+        boolean fpsHeld;
         double readBps = Double.NaN, writeBps = Double.NaN;
         String storage = "I/O";
         Frame(MetricReader.Snapshot metrics) { this.metrics = metrics; }
@@ -43,15 +48,31 @@ final class PanelReader {
             root.at = extra.at;
             root.values.putAll(extra.nodes);
             root.state = "ROOT";
-            if (now - extra.at <= 2500) {
-                frame.fps = extra.fps;
-                frame.fpsHint = extra.fpsHint;
+            frame.fpsHint = extra.fpsHint;
+            // A brief missing sample is common during a BLAST layer replacement. Never carry
+            // a value across a foreground-package change or show a refresh rate as measured FPS.
+            if (!extra.foreground.equals(lastFpsPackage)) {
+                lastFps = Float.NaN;
+                lastFpsAt = Long.MIN_VALUE;
+                lastFpsPackage = extra.foreground;
+            }
+            if (Float.isFinite(extra.fps) && now >= extra.fpsAt && now - extra.fpsAt <= 3500) {
+                lastFps = frame.fps = extra.fps;
+                lastFpsAt = extra.fpsAt;
+                frame.fpsHeld = now - extra.fpsAt > 2500;
+            } else if (!extra.foreground.isEmpty() && Float.isFinite(lastFps)
+                    && now >= lastFpsAt && now - lastFpsAt <= 4000) {
+                frame.fps = lastFps;
+                frame.fpsHeld = true;
             }
             frame.instructions.putAll(extra.inst);
             supplement(s, root.values);
         } else {
             extra = null;
             privileged = new PanelCounters.Cpu();
+            lastFpsPackage = "";
+            lastFps = Float.NaN;
+            lastFpsAt = Long.MIN_VALUE;
         }
         CpuDiagnostics.Reading hw = diagnostics.samplePanel(root);
         s.addHardware(hw);

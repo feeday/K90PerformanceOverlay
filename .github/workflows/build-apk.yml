@@ -69,7 +69,7 @@ jobs:
         run: |
           src=app/src/main/java/com/ppt/k90monitor
           classes="$RUNNER_TEMP/k90-tests"
-          javac -encoding UTF-8 -d "$classes" "$src"/{PanelCounters,PanelRoot,CutoutLayout,ApkArchive,SpeechAudio}.java tests/{PanelTest,CutoutLayoutTest,BackupSpeechTest}.java
+          javac -encoding UTF-8 -d "$classes" "$src"/{PanelCounters,PanelRoot,PanelProcesses,CutoutLayout,ApkArchive,SpeechAudio}.java tests/{PanelTest,CutoutLayoutTest,BackupSpeechTest}.java
           java -cp "$classes" com.ppt.k90monitor.PanelTest
           java -cp "$classes" com.ppt.k90monitor.PanelTest --script | sh -n
           java -cp "$classes" com.ppt.k90monitor.CutoutLayoutTest

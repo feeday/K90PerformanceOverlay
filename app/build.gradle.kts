@@ -10,8 +10,8 @@ android {
         applicationId = "com.ppt.k90monitor"
         minSdk = 26
         targetSdk = 36
-        versionCode = 29
-        versionName = "7.5"
+        versionCode = 30
+        versionName = "7.6"
     }
 
     testOptions.unitTests.isIncludeAndroidResources = true

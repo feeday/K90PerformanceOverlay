@@ -76,6 +76,8 @@ public class OverlayMonitorService extends Service {
     private boolean detached, draggingOut, dockFailed;
 
     private final PanelRoot panelRoot = new PanelRoot(SystemClock::elapsedRealtime);
+    private final java.util.Map<String, String> processLabels = new java.util.HashMap<>();
+    private final PanelProcesses panelProcesses = new PanelProcesses(SystemClock::elapsedRealtime, this::processLabel);
     private final PanelReader panelReader = new PanelReader();
     private PanelView panel;
     private PanelChat chat;
@@ -84,7 +86,10 @@ public class OverlayMonitorService extends Service {
     };
     private final BroadcastReceiver screenOff = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
-            if (chat != null && Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) chat.reset();
+            if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) {
+                if (chat != null) chat.reset();
+                panelProcesses.configure(false, false);
+            }
         }
     };
     private PanelReader.Frame panelFrame;
@@ -118,6 +123,34 @@ public class OverlayMonitorService extends Service {
 
     private void configurePanelRoot() {
         panelRoot.configure(MODE_PANEL.equals(displayMode(prefs)) && interactive(), prefs.getBoolean(KEY_ROOT, false));
+        configureProcesses();
+    }
+
+    private void configureProcesses() {
+        boolean active = !destroyed && panel != null && panelFrame != null
+                && MODE_PANEL.equals(displayMode(prefs)) && !folded && !chat.editing()
+                && visible.contains(CORES) && panel.showingProcesses() && interactive();
+        panelProcesses.configure(active, active && prefs.getBoolean(KEY_ROOT, false)
+                && panelRoot.authorized());
+        if (panel != null) panel.setProcesses(active ? panelProcesses.current(SystemClock.elapsedRealtime()) : null);
+    }
+
+    // Resolve installed application labels locally only; preserve the raw process name otherwise.
+    private String processLabel(String name) {
+        String existing = processLabels.get(name);
+        if (existing != null) return existing;
+        String result = name;
+        String pkg = name.split(":", 2)[0];
+        if (pkg.matches("[a-zA-Z0-9_.]+")) {
+            try {
+                android.content.pm.PackageManager pm = getPackageManager();
+                String label = pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString();
+                if (!label.trim().isEmpty()) result = label + name.substring(pkg.length());
+            } catch (android.content.pm.PackageManager.NameNotFoundException | RuntimeException ignored) { }
+        }
+        if (processLabels.size() >= 256) processLabels.clear();
+        processLabels.put(name, result);
+        return result;
     }
 
     static String displayMode(SharedPreferences prefs) {
@@ -144,6 +177,7 @@ public class OverlayMonitorService extends Service {
                 boolean awake = interactive();
                 panelRoot.configure(awake, prefs.getBoolean(KEY_ROOT, false));
                 if (!awake) {
+                    panelProcesses.configure(false, false);
                     handler.postDelayed(tick, 1500);
                     return;
                 }
@@ -223,6 +257,7 @@ public class OverlayMonitorService extends Service {
         box.setBackground(bg);
 
         panel = new PanelView(this);
+        panel.setTableChanged(this::configureProcesses);
         box.addView(panel, new LinearLayout.LayoutParams(-2, -2));
         chat = new PanelChat(this, this::focusChat);
         box.addView(chat, new LinearLayout.LayoutParams(-1, -2));
@@ -412,6 +447,7 @@ public class OverlayMonitorService extends Service {
     }
 
     private void leavePanel() {
+        panelProcesses.configure(false, false);
         chat.reset();
         chat.setVisibility(View.GONE);
         panelFrame = null;
@@ -466,6 +502,7 @@ public class OverlayMonitorService extends Service {
         // Refit the input and footer to its actual width, keeping a usable tap area.
         int fitted = Math.max(dp(116), panel.getMeasuredWidth());
         if (fitted + 1 < width) measurePanel(fitted, compactPanel, zoom);
+        configureProcesses();
         if (!panelDragging) {
             String key = panelPositionKey();
             lp.x = Math.round(prefs.getFloat(key + "x", .96f) * (panelWidth - overlay.getMeasuredWidth()));
@@ -725,6 +762,7 @@ public class OverlayMonitorService extends Service {
             chat.reset();
         }
         panelRoot.close();
+        panelProcesses.close();
         resetDock();
         sampler.shutdownNow();
         handler.removeCallbacksAndMessages(null);

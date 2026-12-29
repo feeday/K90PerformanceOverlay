@@ -27,19 +27,22 @@ final class PanelRoot {
     };
 
     // Only constant paths and commands. The layer name stays a single quoted dumpsys argument.
-    // Only timestamps, counters and hardware nodes leave the subprocess, never app names.
+    // Foreground package is retained in memory only to avoid showing stale FPS across apps.
     // Android 15/16 may print RequestedLayerState{...#id parentId=...} in --list.
     // --latency accepts only the actual layer name, including its #id. Never eval a title.
     static final String FRAME_SCRIPT = """
             foreground() {
-              sed -nE '/mCurrentFocus=|mFocusedApp=|topResumedActivity[=:]|mResumedActivity[=:]/s@.*[[:space:]]u[0-9]+[[:space:]]+([a-zA-Z0-9._]+)/.*@\\1@p' |
+              sed -nE "/$1/s@.*[[:space:]]u[0-9]+[[:space:]]+([a-zA-Z0-9._]+)/.*@\\1@p" |
                 grep -v '^com\\.ppt\\.k90monitor$' | head -n 1
             }
-            pkg=$(dumpsys -t 1 window displays 2>/dev/null | foreground)
-            [ -n "$pkg" ] || pkg=$(dumpsys -t 1 activity activities 2>/dev/null | foreground)
+            win=$(dumpsys -t 2 window displays 2>/dev/null)
+            pkg=$(printf '%s\\n' "$win" | foreground 'mCurrentFocus=')
+            [ -n "$pkg" ] || pkg=$(printf '%s\\n' "$win" | foreground 'mFocusedApp=')
+            [ -n "$pkg" ] || pkg=$(dumpsys -t 2 activity activities 2>/dev/null | foreground 'topResumedActivity[=:]|mResumedActivity[=:]')
+            [ -n "$pkg" ] || pkg=$(dumpsys -t 1 window windows 2>/dev/null | foreground 'mCurrentFocus=|mFocusedApp=')
             if [ -n "$pkg" ]; then
-              printf 'P|\\n'
-              dumpsys -t 1 SurfaceFlinger --list 2>/dev/null |
+              printf 'P|%s\\n' "$pkg"
+              dumpsys -t 2 SurfaceFlinger --list 2>/dev/null |
                 sed -E 's/^[[:space:]]*RequestedLayerState\\{(.*#[0-9]+)( [^}]*)?\\}$/\\1/;s/^\\[[0-9]+\\]//' | (
                 blast= previous= surface= window= plain=
                 while IFS= read -r name; do
@@ -115,22 +118,30 @@ final class PanelRoot {
         final Map<Integer, PanelCounters.Tick> cpu = new HashMap<>();
         final Map<Integer, Float> inst;
         final float fps;
-        final String fpsHint;
+        final String fpsHint, foreground;
+        final long fpsAt;
         Sample(List<String> lines, long at, long nowNs) {
             this.at = at;
             List<String> frames = new ArrayList<>(), perf = new ArrayList<>();
             float rate = Float.NaN;
-            String hint = "无前台";
+            String hint = "无前台", pkg = "";
+            long measuredAt = Long.MIN_VALUE;
             for (String line : lines) {
                 if (line.startsWith("C|")) PanelCounters.addCpu(cpu, line.substring(2));
-                else if (line.equals("P|")) hint = "无图层";
+                else if (line.startsWith("P|")) {
+                    hint = "无图层";
+                    String candidate = line.substring(2);
+                    if (candidate.matches("[a-zA-Z0-9._]+")) pkg = candidate;
+                }
                 else if (line.startsWith("F|")) frames.add(line.substring(2));
                 else if (line.startsWith("L|")) {
                     // Each layer has its own history. Mixing two 30 FPS layers can look like 60 FPS.
                     long captured = PanelCounters.number(line.substring(2));
                     long end = captured > 0 && captured <= nowNs ? captured : nowNs;
-                    if (!Float.isFinite(rate) && nowNs - end <= 1_500_000_000L)
+                    if (!Float.isFinite(rate) && nowNs - end <= 2_500_000_000L) {
                         rate = PanelCounters.frameRate(frames, end);
+                        if (Float.isFinite(rate)) measuredAt = at - (nowNs - end) / 1_000_000L;
+                    }
                     frames.clear();
                     hint = "无新帧";
                 }
@@ -142,6 +153,8 @@ final class PanelRoot {
             }
             fps = rate;
             fpsHint = hint;
+            foreground = pkg;
+            fpsAt = measuredAt;
             inst = PanelCounters.instructions(perf);
         }
 
@@ -153,7 +166,8 @@ final class PanelRoot {
     private final ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor();
     private Future<?> task;
     private int generation;
-    private boolean denied, closed;
+    private boolean denied, closed, authorized;
+    private int failures;
     private Sample latest;
 
     PanelRoot(LongSupplier elapsedMs) { this(first -> readBatch(first, elapsedMs)); }
@@ -167,6 +181,8 @@ final class PanelRoot {
             if (task != null) task.cancel(true);
             task = null;
             latest = null;
+            authorized = false;
+            failures = 0;
         } else if (task == null && !denied) {
             int token = ++generation;
             task = worker.submit(() -> run(token, true));
@@ -180,15 +196,26 @@ final class PanelRoot {
         catch (Exception ignored) { }
         synchronized (this) {
             if (token != generation || closed) return;
-            latest = result;
             if (result == null) {
-                denied = true;
-                task = null;
+                // Never loop on a rejected initial su. Once authorized, transient failures may recover.
+                if (!authorized || ++failures >= 3) {
+                    denied = true;
+                    authorized = false;
+                    latest = null;
+                    task = null;
+                    return;
+                }
+                task = worker.schedule(() -> run(token, false), 800, TimeUnit.MILLISECONDS);
                 return;
             }
-            task = worker.schedule(() -> run(token, false), 1500, TimeUnit.MILLISECONDS);
+            latest = result;
+            failures = 0;
+            authorized = true;
+            task = worker.schedule(() -> run(token, false), 1000, TimeUnit.MILLISECONDS);
         }
     }
+
+    synchronized boolean authorized() { return authorized && !denied; }
 
     synchronized Sample current(long now) {
         return latest != null && latest.fresh(now) ? latest : null;
@@ -232,7 +259,7 @@ final class PanelRoot {
             Thread t = new Thread(drain, "panel-root-output");
             t.setDaemon(true);
             t.start();
-            if (!process.waitFor(initial ? 15000 : 4500, TimeUnit.MILLISECONDS)
+            if (!process.waitFor(initial ? 15000 : 8500, TimeUnit.MILLISECONDS)
                     || process.exitValue() != 0) return null;
             return parse(drain.get(500, TimeUnit.MILLISECONDS),
                     elapsedMs.getAsLong(), System.nanoTime());

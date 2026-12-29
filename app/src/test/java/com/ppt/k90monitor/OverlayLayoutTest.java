@@ -8,6 +8,7 @@ import android.content.SharedPreferences;
 import android.os.BatteryManager;
 import android.os.Looper;
 import android.view.View;
+import android.view.MotionEvent;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.CheckBox;
@@ -163,6 +164,41 @@ public class OverlayLayoutTest {
         activity.finish();
     }
 
+    private static void touch(PanelView panel, int type, float x, float y) {
+        MotionEvent event = MotionEvent.obtain(0, 50, type, x, y, 0);
+        try { assertTrue(panel.onTouchEvent(event)); }
+        finally { event.recycle(); }
+    }
+
+    @Test public void cpuTableSwitchesAndScrollsWithoutGrowingWindow() {
+        PanelView panel = new PanelView(app);
+        PanelReader.Frame frame = new PanelReader.Frame(new MetricReader.Snapshot());
+        panel.update(frame, null, new NetworkDisplayReader.State(), "APP", false, 100, 230, 1000, EnumSet.of(CORES));
+        panel.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED);
+        int height = panel.getMeasuredHeight(), width = panel.getMeasuredWidth();
+        float scale = ReflectionHelpers.getField(panel, "scale");
+        PanelLayout layout = ReflectionHelpers.getField(panel, "layout");
+        float x = 80 * scale, head = (layout.coreTop + 8) * scale;
+        touch(panel, MotionEvent.ACTION_DOWN, x, head);
+        touch(panel, MotionEvent.ACTION_UP, x, head);
+        assertTrue(panel.showingProcesses());
+        java.util.List<PanelProcesses.Row> rows = new java.util.ArrayList<>();
+        for (int i = 0; i < 20; i++) rows.add(new PanelProcesses.Row(i + 1, "process" + i, 20 - i));
+        panel.setProcesses(new PanelProcesses.Snapshot(rows, false, 0));
+        float y = (layout.coreTop + 35) * scale;
+        touch(panel, MotionEvent.ACTION_DOWN, x, y);
+        touch(panel, MotionEvent.ACTION_MOVE, x, y - 25 * scale);
+        touch(panel, MotionEvent.ACTION_UP, x, y - 25 * scale);
+        assertTrue((Float) ReflectionHelpers.getField(panel, "scroll") > 0);
+        assertTrue(panel.showingProcesses());
+        touch(panel, MotionEvent.ACTION_DOWN, x, y);
+        touch(panel, MotionEvent.ACTION_MOVE, x + 60 * scale, y);
+        touch(panel, MotionEvent.ACTION_UP, x + 60 * scale, y);
+        assertFalse(panel.showingProcesses());
+        assertEquals(width, panel.getMeasuredWidth());
+        assertEquals(height, panel.getMeasuredHeight());
+    }
+
     @Test public void liveChangesReleaseKeyboardAndCollapseHiddenRows() {
         ShadowSettings.setCanDrawOverlays(true);
         prefs.edit().putString(KEY_MODE, MODE_PANEL).putInt(KEY_ZOOM, 70).apply();
@@ -208,3 +244,4 @@ public class OverlayLayoutTest {
         } finally { service.onDestroy(); }
     }
 }
+

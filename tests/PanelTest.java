@@ -169,6 +169,39 @@ public final class PanelTest {
         } finally { slow.close(); }
     }
 
+    private static void testProcesses() {
+        List<PanelProcesses.Row> rows = PanelProcesses.parse(Arrays.asList(
+                "PID %CPU ARGS", "1 99.0 first.sample", "PID [%CPU] ARGS",
+                "42 174.7 game.test extra private-arg", "11 8.3 sys.ui",
+                "12 NaN invalid", "13 -1 bad", "22 3.0 k90.monitor"));
+        check(rows.size() == 3 && rows.get(0).pid == 42
+                && rows.get(0).name.equals("game.test"), "process parse, second table, hide arguments");
+        near(rows.get(0).cpu, 174.7f, "multi-core CPU not capped at 100");
+        check(rows.get(1).pid == 11 && rows.get(2).pid == 22, "process ranking");
+        check(PanelProcesses.parse(Arrays.asList("PID USER PR NI VIRT RES SHR S %CPU %MEM TIME+ NAME",
+                "17 root 20 0 0 0 0 R 25.6 0.0 0:00.01 worker")).size() == 1,
+                "default top format");
+    }
+
+    private static void testTransientRoot() throws Exception {
+        PanelRoot.Sample valid = PanelRoot.parse(Arrays.asList("K90_UID=0",
+                "P|game.test", "K90_END"), 2000, 0);
+        check(valid.foreground.equals("game.test"), "foreground identity");
+        AtomicInteger calls = new AtomicInteger();
+        CountDownLatch recovered = new CountDownLatch(1);
+        PanelRoot session = new PanelRoot(initial -> {
+            int n = calls.incrementAndGet();
+            if (n == 2) return null;
+            if (n == 3) recovered.countDown();
+            return valid;
+        });
+        try {
+            session.configure(true, true);
+            check(recovered.await(5, TimeUnit.SECONDS), "authorized root retries a transient failure");
+            check(session.authorized() && session.current(2000) != null, "root remains authorized");
+        } finally { session.close(); }
+    }
+
     public static void main(String[] args) throws Exception {
         if (args.length == 1 && args[0].equals("--script")) { System.out.print(PanelRoot.SCRIPT); return; }
         testCpu();
@@ -176,6 +209,8 @@ public final class PanelTest {
         testFrames();
         testLayerSelection();
         testRoot();
+        testProcesses();
+        testTransientRoot();
         System.out.println("PASS: panel counters, frame timestamps, opt-in, denial, retry, cancellation and expiry");
     }
 }

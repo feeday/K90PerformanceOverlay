@@ -5,6 +5,8 @@ import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.view.View;
+import android.view.MotionEvent;
+import android.view.ViewConfiguration;
 
 import java.util.EnumSet;
 import java.util.Locale;
@@ -31,6 +33,87 @@ final class PanelView extends View {
     private PanelLayout layout;
     private int logicalHeight, maxW, maxH, zoom;
     private float scale;
+    private boolean processMode, tableGesture;
+    private float downX, downY, lastY, scroll;
+    private PanelProcesses.Snapshot processSample, pendingProcesses;
+    private Runnable onTableChanged = () -> {};
+
+    void setTableChanged(Runnable listener) { onTableChanged = listener; }
+    boolean showingProcesses() { return processMode && layout != null && layout.cores; }
+
+    void setProcesses(PanelProcesses.Snapshot snapshot) {
+        if (tableGesture) { pendingProcesses = snapshot; return; }
+        processSample = snapshot;
+        clampScroll();
+        invalidate();
+    }
+
+    private void clampScroll() {
+        int count = processSample == null ? 0 : processSample.rows.size();
+        int page = visibleProcessRows();
+        scroll = Math.max(0, Math.min(scroll, Math.max(0, count - page)));
+    }
+
+    private int visibleProcessRows() {
+        return layout == null ? 1 : Math.max(1, (layout.coreHeight - 23) / 15);
+    }
+
+    private boolean inTable(float x, float y) {
+        return layout != null && layout.cores && x >= (layout.side ? 65 : EDGE)
+                && x <= WIDTH - EDGE && y >= layout.coreTop && y < layout.ratesTop;
+    }
+
+    @Override public boolean onTouchEvent(MotionEvent event) {
+        if (scale <= 0 || layout == null) return false;
+        float x = event.getX() / scale, y = event.getY() / scale;
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                if (!inTable(x, y)) return false;
+                downX = x; downY = lastY = y;
+                tableGesture = true;
+                pendingProcesses = processSample;
+                if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+                return true;
+            case MotionEvent.ACTION_MOVE:
+                if (!tableGesture) return false;
+                if (processMode && Math.abs(y - downY) > Math.abs(x - downX)) {
+                    scroll += (lastY - y) / 15f;
+                    clampScroll();
+                    invalidate();
+                }
+                lastY = y;
+                return true;
+            case MotionEvent.ACTION_UP:
+                if (!tableGesture) return false;
+                float dx = x - downX, dy = y - downY;
+                float slop = ViewConfiguration.get(getContext()).getScaledTouchSlop() / scale;
+                boolean swipe = Math.abs(dx) >= Math.max(20, slop) && Math.abs(dx) > Math.abs(dy) * 1.4f;
+                boolean tapHeader = Math.abs(dx) < slop && Math.abs(dy) < slop && downY <= layout.coreTop + 19;
+                tableGesture = false;
+                processSample = pendingProcesses;
+                if (swipe || tapHeader) {
+                    processMode = !processMode;
+                    scroll = 0;
+                    performClick();
+                    onTableChanged.run();
+                }
+                clampScroll();
+                setContentDescription(description());
+                invalidate();
+                return true;
+            case MotionEvent.ACTION_CANCEL:
+                if (!tableGesture) return false;
+                tableGesture = false;
+                processSample = pendingProcesses;
+                clampScroll();
+                invalidate();
+                return true;
+            default:
+                return tableGesture;
+        }
+    }
+
+    @Override public boolean performClick() { return super.performClick(); }
 
     PanelView(Context context) {
         super(context);
@@ -49,6 +132,7 @@ final class PanelView extends View {
         this.mini = mini;
         items = visible;
         layout = new PanelLayout(items, mini, frame.cores.size(), cooler != null);
+        clampScroll();
         int height = layout.height;
         if (this.zoom != zoom || this.maxW != maxW || this.maxH != maxH || logicalHeight != height) {
             this.zoom = zoom;
@@ -69,7 +153,7 @@ final class PanelView extends View {
             out.append("  ").append(dial).append(' ').append(percent(load(dial, s))).append(' ').append(caption(dial, s));
         for (DisplayItem item : layout.summary)
             out.append("  ").append(item.label).append(' ').append(stat(item, s));
-        if (layout.cores) out.append("  逐核频率和负载");
+        if (layout.cores) out.append(processMode ? "  进程 CPU 占用，可上下滑动，点击表头切换" : "  逐核频率和负载，点击表头切换进程");
         if (layout.battery && items.contains(VOLTAGE)) out.append("  电压 ").append(decimal(s.volts, "%.2f V"));
         if (layout.battery && items.contains(POWER)) out.append("  功率 ").append(watts(s));
         if (layout.disk) out.append("  读 ").append(speed(frame.readBps)).append("  写 ").append(speed(frame.writeBps));
@@ -153,7 +237,7 @@ final class PanelView extends View {
     }
 
     private String fpsText() {
-        return Float.isFinite(frame.fps) ? fmt("%.1f", frame.fps) : frame.fpsHint;
+        return Float.isFinite(frame.fps) ? (frame.fpsHeld ? "~" : "") + fmt("%.1f", frame.fps) : frame.fpsHint;
     }
 
     private void header(Canvas c) {
@@ -212,7 +296,9 @@ final class PanelView extends View {
             label(c, stat(item, s), x + 25, end, y, item == MEMORY ? 10.5f : 11.3f, INK, item != MEMORY);
             index++;
         }
-        if (layout.cores) cpuRows(c, left);
+        if (layout.cores) {
+            if (processMode) processRows(c, left); else cpuRows(c, left);
+        }
         if (!layout.battery && !layout.disk && !layout.network) return;
         if (layout.ratesTop > layout.detailTop) line(c, left, layout.ratesTop, right, layout.ratesTop, .75f, RULE);
         float y = layout.ratesTop + 12;
@@ -247,7 +333,7 @@ final class PanelView extends View {
         float edge = inst ? 182 : 223;
         float top = layout.coreTop;
         if (!layout.summary.isEmpty()) line(c, left, top, 222, top, .75f, RULE);
-        label(c, "核", left, left + 16, top + 10, 8.7f, FAINT, true);
+        label(c, "核⇄", left, left + 16, top + 10, 8.7f, MINT, true);
         label(c, "MHz", left + 17, left + 51, top + 10, 8.7f, FAINT, true);
         label(c, "负载", left + 54, edge, top + 10, 8.7f, FAINT, true);
         if (inst) label(c, "M 指令/s", 184, 223, top + 10, 8.5f, FAINT, true);
@@ -274,6 +360,48 @@ final class PanelView extends View {
             if (inst) label(c, off ? NA : decimal(frame.instructions.getOrDefault(core.id, Float.NaN), "%.0f"),
                     185, 223, y, 9.8f, SUB, false);
         }
+    }
+
+    private void processRows(Canvas c, float left) {
+        float top = layout.coreTop, right = WIDTH - EDGE;
+        if (!layout.summary.isEmpty()) line(c, left, top, right, top, .75f, RULE);
+        label(c, "进程 ⇄", left, left + 55, top + 10, 10, MINT, true);
+        String mode = processSample == null ? "" : processSample.root ? "ROOT " : "APP ";
+        label(c, mode + "CPU%", right - 64, right, top + 10, 8.7f, FAINT, true);
+        if (processSample == null || processSample.rows.isEmpty()) {
+            label(c, processSample == null ? "读取进程中…" : "进程不可读 · 开启Root",
+                    left, right, top + Math.min(40, layout.coreHeight - 9), 10, FAINT, false);
+            return;
+        }
+        // Draw within exactly the existing core table footprint.
+        int visible = visibleProcessRows(), count = processSample.rows.size();
+        float row = (layout.coreHeight - 23f) / visible;
+        int first = Math.min(Math.round(scroll), Math.max(0, count - visible));
+        c.save();
+        c.clipRect(left, top + 18, right, layout.ratesTop - 2);
+        for (int i = first; i < Math.min(first + visible, count); i++) {
+            PanelProcesses.Row process = processSample.rows.get(i);
+            float y = top + 18 + (i - first + .5f) * row;
+            label(c, Integer.toString(i + 1), left, left + 14, y, 8.5f, MINT, true);
+            pen.setTypeface(medium);
+            pen.setTextSize(10.5f);
+            String display = process.name;
+            float nameWidth = Math.max(1, right - left - 62);
+            if (pen.measureText(display) > nameWidth) {
+                int end = pen.breakText(display, true, Math.max(1, nameWidth - pen.measureText("…")), null);
+                display = display.substring(0, Math.max(0, end)) + "…";
+            }
+            label(c, display, left + 15, right - 45, y, 10.5f, INK, false);
+            label(c, fmt("%.1f%%", process.cpu), right - 44, right - 4, y, 10.2f, INK, true);
+        }
+        if (count > visible) {
+            float trackTop = top + 18, trackBottom = layout.ratesTop - 4;
+            float thumb = Math.max(10, (trackBottom - trackTop) * visible / count);
+            float y = trackTop + (trackBottom - trackTop - thumb) * first / (count - visible);
+            line(c, right - 1, trackTop, right - 1, trackBottom, 1.2f, TRACK);
+            line(c, right - 1, y, right - 1, y + thumb, 1.8f, MINT);
+        }
+        c.restore();
     }
 
     private void rates(Canvas c, float left, float y, String title, String first, String second,
