@@ -199,6 +199,103 @@ public class OverlayLayoutTest {
         assertEquals(height, panel.getMeasuredHeight());
     }
 
+    private static void tap(PanelView panel, long time, float x, float y) {
+        MotionEvent down = MotionEvent.obtain(time, time, MotionEvent.ACTION_DOWN, x, y, 0);
+        MotionEvent up = MotionEvent.obtain(time, time + 20, MotionEvent.ACTION_UP, x, y, 0);
+        try {
+            assertTrue(panel.onTouchEvent(down));
+            assertTrue(panel.onTouchEvent(up));
+        } finally {
+            down.recycle();
+            up.recycle();
+        }
+    }
+
+    private static PanelProcesses.Row process(int pid, long start, String name) {
+        return new PanelProcesses.Row(pid, 10555, start, name, name, PanelProcesses.packageOf(name), 25, 1);
+    }
+
+    @Test public void processTabsAndDoubleTapPinTheTargetAcrossRefreshes() {
+        PanelView panel = new PanelView(app);
+        PanelReader.Frame frame = new PanelReader.Frame(new MetricReader.Snapshot());
+        panel.update(frame, null, new NetworkDisplayReader.State(), "ROOT", false, 100, 230, 1000, EnumSet.of(CORES));
+        panel.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED);
+        float scale = ReflectionHelpers.getField(panel, "scale");
+        PanelLayout layout = ReflectionHelpers.getField(panel, "layout");
+        float x = 75 * scale, head = (layout.coreTop + 8) * scale, y = (layout.coreTop + 26) * scale;
+        java.util.List<String> actions = new java.util.ArrayList<>();
+        panel.setRowAction((row, appMode) -> actions.add(row.pid + "/" + appMode));
+        tap(panel, 100, x, head);
+        assertTrue(panel.showingProcesses());
+        assertFalse(panel.showingApps());
+        PanelProcesses.Row main = process(111, 500, "org.example");
+        PanelProcesses.Row child = process(112, 700, "org.example:worker");
+        panel.setProcesses(new PanelProcesses.Snapshot(java.util.Arrays.asList(main, child), true, 100));
+        tap(panel, 200, x, head);
+        assertTrue(panel.showingApps());
+        tap(panel, 400, x, y);
+        assertTrue(actions.isEmpty());
+        tap(panel, 530, x, y);
+        assertEquals(java.util.Arrays.asList("111/true"), actions);
+        tap(panel, 900, 133 * scale, head);
+        assertFalse(panel.showingApps());
+        tap(panel, 1100, x, y);
+        panel.setProcesses(new PanelProcesses.Snapshot(java.util.Arrays.asList(child), true, 200));
+        tap(panel, 1250, x, y);
+        assertEquals(1, actions.size());
+        tap(panel, 1400, x, y);
+        assertEquals(java.util.Arrays.asList("111/true", "112/false"), actions);
+        tap(panel, 1700, x, y);
+        panel.setProcesses(new PanelProcesses.Snapshot(java.util.Arrays.asList(
+                process(112, 800, "org.example:worker")), true, 300));
+        tap(panel, 1800, x, y);
+        assertEquals(2, actions.size());
+        tap(panel, 2000, 22 * scale, head);
+        assertFalse(panel.showingProcesses());
+    }
+
+    @Test public void stopCommandsAreScopedAndValidateIdentitiesWithoutExecuting() {
+        PanelProcesses.Row row = process(125, 929, "test.sample:ui");
+        String single = PanelProcessActions.command(row, false);
+        assertTrue(single.contains("kill -TERM 125"));
+        assertFalse(single.contains("am force-stop"));
+        assertTrue(single.contains("/proc/125") && single.contains("929") && single.contains("10555"));
+        String appCmd = PanelProcessActions.command(row, true);
+        assertTrue(appCmd.contains("am force-stop --user 0 test.sample "));
+        assertFalse(appCmd.contains("kill -TERM"));
+        for (PanelProcesses.Row invalid : new PanelProcesses.Row[]{
+                process(0, 1, "test.sample"), process(1, 1, "test.sample"),
+                process(12, -1, "test.sample"), process(12, 20, "bad.name;other"),
+                new PanelProcesses.Row(12, 1000, 20, "android.system", "system",
+                        "android.system", 1, 1)}) {
+            assertThrows(IllegalArgumentException.class, () -> PanelProcessActions.command(invalid, false));
+        }
+    }
+
+    @Test public void uiFpsIsLabeledAndNeverCarriesBetweenApps() {
+        PanelReader reader = new PanelReader();
+        java.util.List<String> raw = java.util.Arrays.asList("P|com.miui.home",
+                "G|Stats since: 111ns", "G|Total frames rendered: 5", "G|Flags,FrameCompleted,",
+                "G|0,1900000000,", "G|0,1950000000,", "G|0,2000000000,");
+        PanelReader.Frame desktop = new PanelReader.Frame(new MetricReader.Snapshot());
+        reader.readFps(desktop, new PanelRoot.Sample(raw, 2000, 2000000000L), 2030);
+        assertEquals(20, desktop.fps, .01f);
+        assertTrue(desktop.uiFps);
+        PanelReader.Frame idle = new PanelReader.Frame(new MetricReader.Snapshot());
+        reader.readFps(idle, new PanelRoot.Sample(raw, 3100, 3100000000L), 3150);
+        assertEquals(0, idle.fps, .01f);
+        assertTrue(idle.uiFps);
+        PanelReader.Frame other = new PanelReader.Frame(new MetricReader.Snapshot());
+        reader.readFps(other, new PanelRoot.Sample(java.util.Arrays.asList("P|another.app"), 4200, 4200000000L), 4220);
+        assertTrue(Float.isNaN(other.fps));
+        PanelReader.Frame game = new PanelReader.Frame(new MetricReader.Snapshot());
+        java.util.List<String> both = new java.util.ArrayList<>(raw);
+        both.addAll(java.util.Arrays.asList("F|1 1800000000 2", "F|1 1900000000 2", "F|1 2000000000 2", "L|"));
+        reader.readFps(game, new PanelRoot.Sample(both, 5100, 2000000000L), 5130);
+        assertEquals(10, game.fps, .01f);
+        assertFalse(game.uiFps);
+    }
+
     @Test public void liveChangesReleaseKeyboardAndCollapseHiddenRows() {
         ShadowSettings.setCanDrawOverlays(true);
         prefs.edit().putString(KEY_MODE, MODE_PANEL).putInt(KEY_ZOOM, 70).apply();

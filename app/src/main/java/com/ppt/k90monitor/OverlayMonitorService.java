@@ -77,7 +77,9 @@ public class OverlayMonitorService extends Service {
 
     private final PanelRoot panelRoot = new PanelRoot(SystemClock::elapsedRealtime);
     private final java.util.Map<String, String> processLabels = new java.util.HashMap<>();
-    private final PanelProcesses panelProcesses = new PanelProcesses(SystemClock::elapsedRealtime, this::processLabel);
+    private final PanelProcesses panelProcesses = new PanelProcesses(SystemClock::elapsedRealtime, this::processLabel,
+            android.system.Os.sysconf(android.system.OsConstants._SC_CLK_TCK));
+    private final PanelProcessActions processActions = new PanelProcessActions(this, this::canStopProcess);
     private final PanelReader panelReader = new PanelReader();
     private PanelView panel;
     private PanelChat chat;
@@ -87,6 +89,7 @@ public class OverlayMonitorService extends Service {
     private final BroadcastReceiver screenOff = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
             if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) {
+                processActions.dismiss();
                 if (chat != null) chat.reset();
                 panelProcesses.configure(false, false);
             }
@@ -126,30 +129,34 @@ public class OverlayMonitorService extends Service {
         configureProcesses();
     }
 
+    private boolean canStopProcess() {
+        return !destroyed && panel != null && panelFrame != null && panel.showingProcesses()
+                && MODE_PANEL.equals(displayMode(prefs)) && !folded && !chat.editing() && interactive()
+                && prefs.getBoolean(KEY_ROOT, false) && panelRoot.current(SystemClock.elapsedRealtime()) != null;
+    }
+
     private void configureProcesses() {
         boolean active = !destroyed && panel != null && panelFrame != null
                 && MODE_PANEL.equals(displayMode(prefs)) && !folded && !chat.editing()
                 && visible.contains(CORES) && panel.showingProcesses() && interactive();
-        panelProcesses.configure(active, active && prefs.getBoolean(KEY_ROOT, false)
-                && panelRoot.authorized());
+        boolean privileged = active && prefs.getBoolean(KEY_ROOT, false) && panelRoot.authorized();
+        if (!privileged) processActions.dismiss();
+        panelProcesses.configure(active, privileged);
         if (panel != null) panel.setProcesses(active ? panelProcesses.current(SystemClock.elapsedRealtime()) : null);
     }
 
     // Resolve installed application labels locally only; preserve the raw process name otherwise.
-    private String processLabel(String name) {
-        String existing = processLabels.get(name);
-        if (existing != null) return existing;
-        String result = name;
-        String pkg = name.split(":", 2)[0];
-        if (pkg.matches("[a-zA-Z0-9_.]+")) {
-            try {
-                android.content.pm.PackageManager pm = getPackageManager();
-                String label = pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString();
-                if (!label.trim().isEmpty()) result = label + name.substring(pkg.length());
-            } catch (android.content.pm.PackageManager.NameNotFoundException | RuntimeException ignored) { }
-        }
-        if (processLabels.size() >= 256) processLabels.clear();
-        processLabels.put(name, result);
+    private String processLabel(String pkg) {
+        if (processLabels.containsKey(pkg)) return processLabels.get(pkg);
+        String result = null;
+        try {
+            android.content.pm.PackageManager pm = getPackageManager();
+            String label = pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString();
+            result = label.replaceAll("[\\p{Cntrl}\\p{Cf}]", "").trim();
+            if (result.length() > 100) result = result.substring(0, 100);
+        } catch (android.content.pm.PackageManager.NameNotFoundException | RuntimeException ignored) { }
+        if (processLabels.size() >= 1024) processLabels.clear();
+        processLabels.put(pkg, result);
         return result;
     }
 
@@ -258,6 +265,7 @@ public class OverlayMonitorService extends Service {
 
         panel = new PanelView(this);
         panel.setTableChanged(this::configureProcesses);
+        panel.setRowAction(processActions::request);
         box.addView(panel, new LinearLayout.LayoutParams(-2, -2));
         chat = new PanelChat(this, this::focusChat);
         box.addView(chat, new LinearLayout.LayoutParams(-1, -2));
@@ -447,6 +455,7 @@ public class OverlayMonitorService extends Service {
     }
 
     private void leavePanel() {
+        processActions.dismiss();
         panelProcesses.configure(false, false);
         chat.reset();
         chat.setVisibility(View.GONE);
@@ -762,6 +771,7 @@ public class OverlayMonitorService extends Service {
             chat.reset();
         }
         panelRoot.close();
+        processActions.close();
         panelProcesses.close();
         resetDock();
         sampler.shutdownNow();

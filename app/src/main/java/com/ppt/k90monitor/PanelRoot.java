@@ -35,36 +35,59 @@ final class PanelRoot {
               sed -nE "/$1/s@.*[[:space:]]u[0-9]+[[:space:]]+([a-zA-Z0-9._]+)/.*@\\1@p" |
                 grep -v '^com\\.ppt\\.k90monitor$' | head -n 1
             }
-            win=$(dumpsys -t 2 window displays 2>/dev/null)
+            win=$(dumpsys -t 2 window displays 2>/dev/null | grep -E 'mCurrentFocus=|mFocusedApp=')
             pkg=$(printf '%s\\n' "$win" | foreground 'mCurrentFocus=')
             [ -n "$pkg" ] || pkg=$(printf '%s\\n' "$win" | foreground 'mFocusedApp=')
             [ -n "$pkg" ] || pkg=$(dumpsys -t 2 activity activities 2>/dev/null | foreground 'topResumedActivity[=:]|mResumedActivity[=:]')
             [ -n "$pkg" ] || pkg=$(dumpsys -t 1 window windows 2>/dev/null | foreground 'mCurrentFocus=|mFocusedApp=')
+            if [ -z "$pkg" ]; then
+              pkg=$(printf '%s\\n' "$win" | sed -nE '/mCurrentFocus=/s/.*[[:space:]]u[0-9]+[[:space:]]+([a-zA-Z0-9_]+[.][a-zA-Z0-9._]+)[ }].*/\\1/p' |
+                  grep -v '^com\\.ppt\\.k90monitor$' | head -n 1)
+            fi
+            if [ -z "$pkg" ]; then
+              case "$win" in
+                *Launcher*|*type=home*)
+                  pkg=$(cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME 2>/dev/null |
+                    sed -nE 's@^([a-zA-Z0-9._]+)/.*@\\1@p' | head -n 1);;
+              esac
+            fi
             if [ -n "$pkg" ]; then
               printf 'P|%s\\n' "$pkg"
+              home=0
+              case "$pkg" in com.miui.home|com.mi.android.globallauncher|*launcher*|*.home) home=1;; esac
               dumpsys -t 2 SurfaceFlinger --list 2>/dev/null |
-                sed -E 's/^[[:space:]]*RequestedLayerState\\{(.*#[0-9]+)( [^}]*)?\\}$/\\1/;s/^\\[[0-9]+\\]//' | (
-                blast= previous= surface= window= plain=
+                sed -E 's/^[[:space:]]*\\[[0-9]+\\][[:space:]]*//;s/^[[:space:]]*RequestedLayerState[{](.*)[}][[:space:]]*$/\\1/;s/ (parentId|relativeParentId|layerStack|z)=.*$//' | (
+                blast= previous= surface= window= plain= secondary=
                 while IFS= read -r name; do
-                  case " $name" in
-                    *[!a-zA-Z0-9._]"$pkg/"*|*[!a-zA-Z0-9._]"$pkg#"*|*[!a-zA-Z0-9._]"$pkg]"*) ;;
-                    *) continue;;
+                  case " $name " in
+                    *[!a-zA-Z0-9._]"$pkg"[!a-zA-Z0-9._]*) ;;
+                    *) [ "$home" = 1 ] || continue
+                       case "$name" in
+                         */*) continue;;
+                         Launcher#*|Launcher" (BLAST)"*|"$pkg".launcher.Launcher#*|"$pkg".Launcher#*|"$pkg".launcher.Launcher" (BLAST)"*) ;;
+                         *) continue;;
+                       esac;;
                   esac
                   case "$name" in
-                    *Background*|*Splash*|*Snapshot*|*Dim\\ Layer*|*WindowToken*|*ActivityRecord*|*InputSink*|*Bounds\\ for*|*Transition\\ Root*) continue;;
+                    *Background*|*Splash*|*Snapshot*|*Dim\\ Layer*|*WindowToken*|*ActivityRecord*|*InputSink*|*Bounds\\ for*|*Transition\\ Root*|*Wallpaper*|*Task=*) continue;;
                     *SurfaceView*BLAST*) previous="$blast"; blast="$name";;
                     *SurfaceView*) surface="$name";;
-                    *BLAST*) window="$name";;
+                    *BLAST*) secondary="$window"; window="$name";;
                     *) plain="$name";;
                   esac
                 done
-                for layer in "$blast" "$previous" "$surface" "$window" "$plain"; do
+                for layer in "$blast" "$previous" "$surface" "$window" "$plain" "$secondary"; do
                   [ -n "$layer" ] || continue
                   dumpsys -t 1 SurfaceFlinger --latency "$layer" 2>/dev/null |
                     sed -nE '/^[[:space:]]*[0-9]+[[:space:]]+[0-9]+[[:space:]]+[0-9]+[[:space:]]*$/s/^/F|/p'
                   printf 'L|\\n'
                 done
               )
+              if [ "$home" = 1 ] || [ "$pkg" != "$last_layer_pkg" ]; then
+                dumpsys -t 2 gfxinfo "$pkg" framestats 2>/dev/null |
+                  sed -nE '/^[[:space:]]*(Flags,|[0-9]+,|---PROFILEDATA---|Stats since:|Total frames rendered:|[*][*] Graphics info for pid )/s/^/G|/p' |
+                  head -n 1400
+              fi
             fi
             """;
 
@@ -120,8 +143,11 @@ final class PanelRoot {
         final float fps;
         final String fpsHint, foreground;
         final long fpsAt;
+        final PanelCounters.UiFrames ui;
+        final float uiRate;
         Sample(List<String> lines, long at, long nowNs) {
             this.at = at;
+            ui = new PanelCounters.UiFrames(nowNs);
             List<String> frames = new ArrayList<>(), perf = new ArrayList<>();
             float rate = Float.NaN;
             String hint = "无前台", pkg = "";
@@ -145,12 +171,14 @@ final class PanelRoot {
                     frames.clear();
                     hint = "无新帧";
                 }
+                else if (line.startsWith("G|")) ui.add(line.substring(2), pkg);
                 else if (line.startsWith("I|")) perf.add(line.substring(2));
                 else if (line.startsWith("/sys/")) {
                     int sep = line.indexOf('|');
                     if (sep > 0) nodes.put(line.substring(0, sep), line.substring(sep + 1).trim());
                 }
             }
+            uiRate = ui.rate();
             fps = rate;
             fpsHint = hint;
             foreground = pkg;
@@ -170,7 +198,19 @@ final class PanelRoot {
     private int failures;
     private Sample latest;
 
-    PanelRoot(LongSupplier elapsedMs) { this(first -> readBatch(first, elapsedMs)); }
+    private static final class Device implements Request {
+        private final LongSupplier clock;
+        private String lastLayer = "";
+        Device(LongSupplier clock) { this.clock = clock; }
+        @Override public Sample read(boolean initial) throws Exception {
+            // Avoid an extra render dump every second in a game with healthy layer data.
+            Sample result = readBatch(initial, clock, initial ? "" : lastLayer);
+            lastLayer = result != null && Float.isFinite(result.fps) ? result.foreground : "";
+            return result;
+        }
+    }
+
+    PanelRoot(LongSupplier elapsedMs) { this(new Device(elapsedMs)); }
     PanelRoot(Request request) { this.request = request; }
 
     synchronized void configure(boolean panel, boolean consent) {
@@ -240,8 +280,9 @@ final class PanelRoot {
         return new Sample(lines, at, nowNs);
     }
 
-    private static Sample readBatch(boolean initial, LongSupplier elapsedMs) throws Exception {
-        Process process = new ProcessBuilder("su", "-c", SCRIPT)
+    private static Sample readBatch(boolean initial, LongSupplier elapsedMs, String lastLayer) throws Exception {
+        String previous = lastLayer.matches("[a-zA-Z0-9._]+") ? lastLayer : "";
+        Process process = new ProcessBuilder("su", "-c", "last_layer_pkg='" + previous + "'\n" + SCRIPT)
                 .redirectErrorStream(true).start();
         FutureTask<List<String>> drain = new FutureTask<>(() -> {
             List<String> lines = new ArrayList<>();
@@ -250,7 +291,7 @@ final class PanelRoot {
                 while ((line = in.readLine()) != null) {
                     // Timestamp each dump when it arrives, before any slower fallback finishes.
                     if (line.equals("L|")) line += System.nanoTime();
-                    if (lines.size() < 2048 && line.length() < 512) lines.add(line);
+                    if (lines.size() < 4096 && line.length() < 1536) lines.add(line);
                 }
             }
             return lines;

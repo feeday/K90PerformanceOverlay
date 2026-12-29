@@ -16,7 +16,7 @@ enum DisplayItem {
     LOAD("CPU 占用"), CLOCK("CPU 频率"),
     CPU_TEMP("CPU 温度"), GPU_TEMP("GPU 温度"), BAT_TEMP("电池温度"),
     MEMORY("内存用量"), DDR("DDR 温度"),
-    CORES("逐核频率和负载 / 进程（可切换）"), INSTRUCTIONS("逐核指令数（有数据时）"),
+    CORES("逐核频率和负载 / 应用 / 全部进程"), INSTRUCTIONS("逐核指令数（有数据时）"),
     VOLTAGE("电池电压"), POWER("电池功率"), DISK("存储读写"),
     DOWN("↓ 下载速度"), UP("↑ 上传速度"), FPS("帧率 FPS"),
     COOLER("红魔背夹（有数据时）"), CHAT("对话输入条和语音发送"), FTP("FTP 开关和传输信息");

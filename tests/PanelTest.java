@@ -202,6 +202,94 @@ public final class PanelTest {
         } finally { session.close(); }
     }
 
+    private static void testDesktop() throws Exception {
+        String stub = """
+                dumpsys() {
+                  case "$3 $4" in
+                    "window displays") echo 'mCurrentFocus=Window{e8 u0 com.miui.home/.launcher.Launcher}';;
+                    "SurfaceFlinger --list")
+                       echo 'RequestedLayerState{com.miui.home.fake/.Launcher#11 parentId=8}'
+                       echo 'RequestedLayerState{Wallpaper com.miui.home#7 parentId=8}';;
+                    "SurfaceFlinger --latency") echo '1 1 1';;
+                    "gfxinfo com.miui.home")
+                       echo '** Graphics info for pid 414 [com.miui.home] **'
+                       echo 'Stats since: 120000000ns'
+                       echo 'Total frames rendered: 400'
+                       echo '---PROFILEDATA---'
+                       echo 'Flags,IntendedVsync,FrameCompleted,DisplayPresentTime,'
+                       echo '0,1,1800000000,1900000000,'
+                       echo '1,2,1880000000,1920000000,'
+                       echo '0,3,1890000000,1950000000,'
+                       echo '0,4,1940000000,2000000000,'
+                       echo '---PROFILEDATA---';;
+                  esac
+                }
+                """;
+        Process fake = new ProcessBuilder("sh", "-c", stub + PanelRoot.FRAME_SCRIPT).start();
+        List<String> output = new java.io.BufferedReader(new java.io.InputStreamReader(fake.getInputStream()))
+                .lines().toList();
+        check(fake.waitFor() == 0 && !output.contains("L|") && output.contains("P|com.miui.home"),
+                "desktop package filtering " + output);
+        PanelRoot.Sample launcher = new PanelRoot.Sample(output, 2030, 2_030_000_000L);
+        near(launcher.uiRate, 20, "no matching SF layer, use actual UI timestamps");
+        PanelRoot.Sample idle = new PanelRoot.Sample(output, 3030, 3_030_000_000L);
+        check(Float.isNaN(idle.uiRate), "old frames are not a new animation");
+        near(idle.ui.delta(launcher.ui), 0, "stationary counter means zero UI frames");
+        List<String> few = new ArrayList<>(output);
+        few.set(few.indexOf("G|Total frames rendered: 400"), "G|Total frames rendered: 418");
+        PanelRoot.Sample moving = new PanelRoot.Sample(few, 4030, 4_030_000_000L);
+        near(moving.ui.delta(idle.ui), 18, "launcher slow desktop counter");
+        check(Float.isNaN(idle.ui.delta(moving.ui)), "counter reset rejected");
+        few.set(few.indexOf("G|Stats since: 120000000ns"), "G|Stats since: 2120000000ns");
+        check(Float.isNaN(new PanelRoot.Sample(few, 4030, 4_030_000_000L).ui.delta(idle.ui)),
+                "changed stats session rejected");
+        List<String> fallback = Arrays.asList("P|com.miui.home", "G|Flags,FrameCompleted,DisplayPresentTime,",
+                "G|0,1900000000,0,", "G|0,1950000000,0,", "G|0,2000000000,9223372036854775807,");
+        near(new PanelRoot.Sample(fallback, 2030, 2_030_000_000L).uiRate, 20, "completed frame fallback");
+        String layers = stub.replace("Wallpaper com.miui.home#7", "Launcher (BLAST)#7");
+        Process alias = new ProcessBuilder("sh", "-c", layers + PanelRoot.FRAME_SCRIPT).start();
+        List<String> aliases = new java.io.BufferedReader(new java.io.InputStreamReader(alias.getInputStream()))
+                .lines().toList();
+        check(alias.waitFor() == 0 && java.util.Collections.frequency(aliases, "L|") == 1, "MIUI home alias");
+    }
+
+    private static String stat(int pid, String name, long ticks, long start) {
+        return pid + " (" + name + ") S 1 1 1 0 0 0 0 0 0 0 " + ticks
+                + " 2 0 0 20 0 1 0 " + start + " 4096 42";
+    }
+
+    private static void testProcCounters() throws Exception {
+        List<String> data = new ArrayList<>(List.of("K90_PS", "PID UID NAME", "123 10555 example.app",
+                "128 10555 example.app:worker", "130 1000 system_server", "131 1010555 example.app", "K90_STAT",
+                stat(123, "example.app", 400, 7), stat(128, "worker (xyz)", 200, 8),
+                stat(130, "system_server", 900, 9), stat(131, "example.app", 300, 10), "K90_DONE"));
+        PanelProcesses.Reading before = new PanelProcesses.Reading(data, 1000);
+        check(before.counters.size() == 4 && before.counters.get(128).start == 8, "comm with parentheses");
+        check(before.rows(null, 100, n -> null).stream().allMatch(r -> !Float.isFinite(r.cpu)),
+                "display names immediately without a made up usage value");
+        data.set(7, stat(123, "example.app", 530, 7));
+        data.set(8, stat(128, "worker (xyz)", 245, 8));
+        data.set(9, stat(130, "system_server", 999, 777));
+        PanelProcesses.Reading after = new PanelProcesses.Reading(data, 2000);
+        PanelProcesses.Snapshot snap = new PanelProcesses.Snapshot(after.rows(before, 100, n -> "游戏"), true, 2000);
+        check(snap.rows.size() == 4 && snap.apps.size() == 2, "group by package and user, keep system processes");
+        near(snap.apps.get(0).cpu, 175, "sum app and worker CPU");
+        check(snap.apps.get(0).name.equals("游戏") && snap.apps.get(0).pid == 123
+                && snap.apps.get(0).count == 2 && snap.apps.get(0).hasIdentity(), "stable app target");
+        check(!Float.isFinite(snap.rows.get(3).cpu), "reused PID cannot inherit CPU");
+        check(!snap.rows.get(0).sameTarget(snap.rows.get(1)), "guard against resorting");
+        List<PanelProcesses.Row> many = new ArrayList<>();
+        for (int i = 1; i <= 500; i++) many.add(new PanelProcesses.Row(i, "pkg.test" + i, i * .1f));
+        check(new PanelProcesses.Snapshot(many, true, 2000).rows.size() == 500, "no old 64-row cap");
+        List<PanelProcesses.Row> backup = PanelProcesses.cpuInfo(List.of(
+                "  120.5% 33/example.app:worker: 100% user + 20% kernel", "  20% TOTAL: 7% user"));
+        check(backup.size() == 1 && backup.get(0).name.equals("example.app:worker"), "cpuinfo format");
+        check(PanelProcesses.parse(List.of("\033[7mPID [%CPU] NAME\033[0m", "15 28.5 sample")).size() == 1,
+                "colored toybox columns");
+        Process syntax = new ProcessBuilder("sh", "-n", "-c", PanelProcesses.PROC_SCRIPT).start();
+        check(syntax.waitFor() == 0, "snapshot syntax");
+    }
+
     public static void main(String[] args) throws Exception {
         if (args.length == 1 && args[0].equals("--script")) { System.out.print(PanelRoot.SCRIPT); return; }
         testCpu();
@@ -210,7 +298,9 @@ public final class PanelTest {
         testLayerSelection();
         testRoot();
         testProcesses();
+        testProcCounters();
+        testDesktop();
         testTransientRoot();
-        System.out.println("PASS: panel counters, frame timestamps, opt-in, denial, retry, cancellation and expiry");
+        System.out.println("PASS: process snapshots, grouping, foreground FPS, desktop UI fallback, Root opt-in, retry and expiry");
     }
 }

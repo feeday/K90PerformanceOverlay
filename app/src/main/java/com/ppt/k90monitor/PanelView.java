@@ -33,51 +33,120 @@ final class PanelView extends View {
     private PanelLayout layout;
     private int logicalHeight, maxW, maxH, zoom;
     private float scale;
-    private boolean processMode, tableGesture;
+    private boolean processMode, applications, tableGesture, moved, multiTouch;
     private float downX, downY, lastY, scroll;
     private PanelProcesses.Snapshot processSample, pendingProcesses;
+    private PanelProcesses.Row tapped;
+    private long lastTap;
+    private float lastTapX, lastTapY;
+    private int lastIndex = -1;
     private Runnable onTableChanged = () -> {};
+    interface OnRowAction { void request(PanelProcesses.Row row, boolean application); }
+    private OnRowAction onRowAction = (row, app) -> {};
 
     void setTableChanged(Runnable listener) { onTableChanged = listener; }
+    void setRowAction(OnRowAction listener) { onRowAction = listener; }
     boolean showingProcesses() { return processMode && layout != null && layout.cores; }
+    boolean showingApps() { return showingProcesses() && applications; }
 
     void setProcesses(PanelProcesses.Snapshot snapshot) {
-        if (tableGesture) { pendingProcesses = snapshot; return; }
-        processSample = snapshot;
+        if (tableGesture && snapshot != null) { pendingProcesses = snapshot; return; }
+        if (snapshot == null || (processSample != null && snapshot.root != processSample.root))
+            resetTap();
+        processSample = pendingProcesses = snapshot;
         clampScroll();
         invalidate();
     }
 
+    private java.util.List<PanelProcesses.Row> rows() {
+        return processSample == null ? java.util.Collections.emptyList() : processSample.list(applications);
+    }
+
     private void clampScroll() {
-        int count = processSample == null ? 0 : processSample.rows.size();
         int page = visibleProcessRows();
-        scroll = Math.max(0, Math.min(scroll, Math.max(0, count - page)));
+        scroll = Math.max(0, Math.min(scroll, Math.max(0, rows().size() - page)));
     }
 
     private int visibleProcessRows() {
-        return layout == null ? 1 : Math.max(1, (layout.coreHeight - 23) / 15);
+        return layout == null ? 1 : Math.max(1, (layout.coreHeight - 23) / 16);
     }
 
+    private float rowHeight() { return (layout.coreHeight - 23f) / visibleProcessRows(); }
+    private float tableLeft() { return layout.side ? 68 : EDGE; }
     private boolean inTable(float x, float y) {
-        return layout != null && layout.cores && x >= (layout.side ? 65 : EDGE)
+        return layout != null && layout.cores && x >= tableLeft()
                 && x <= WIDTH - EDGE && y >= layout.coreTop && y < layout.ratesTop;
+    }
+
+    private void resetTap() { tapped = null; lastIndex = -1; }
+
+    private void rowTap(MotionEvent event) {
+        int slot = (int) ((downY - layout.coreTop - 18) / rowHeight());
+        int index = Math.round(scroll) + slot;
+        if (slot < 0 || slot >= visibleProcessRows() || index >= rows().size()) {
+            resetTap();
+            return;
+        }
+        PanelProcesses.Row selected = rows().get(index);
+        long gap = event.getEventTime() - lastTap;
+        float distance = (float) Math.hypot(downX - lastTapX, downY - lastTapY);
+        if (selected.sameTarget(tapped) && lastIndex == index && gap >= 35
+                && gap <= ViewConfiguration.getDoubleTapTimeout() && distance < 18) {
+            resetTap();
+            performClick();
+            onRowAction.request(selected, applications);
+            return;
+        }
+        tapped = selected;
+        lastIndex = index;
+        lastTap = event.getEventTime();
+        lastTapX = downX;
+        lastTapY = downY;
+    }
+
+    private void switchTable(boolean swipe) {
+        resetTap();
+        float position = (downX - tableLeft()) / (WIDTH - EDGE - tableLeft());
+        if (!processMode || swipe || position < .20f) {
+            processMode = !processMode;
+        } else if (position < .43f) {
+            applications = true;
+        } else if (position < .76f) {
+            applications = false;
+        } else {
+            return;
+        }
+        scroll = 0;
+        performClick();
+        onTableChanged.run();
     }
 
     @Override public boolean onTouchEvent(MotionEvent event) {
         if (scale <= 0 || layout == null) return false;
         float x = event.getX() / scale, y = event.getY() / scale;
+        float slop = ViewConfiguration.get(getContext()).getScaledTouchSlop() / scale;
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
-                if (!inTable(x, y)) return false;
+                if (!inTable(x, y)) { resetTap(); return false; }
                 downX = x; downY = lastY = y;
                 tableGesture = true;
+                multiTouch = moved = false;
                 pendingProcesses = processSample;
                 if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
                 return true;
+            case MotionEvent.ACTION_POINTER_DOWN:
+                multiTouch = true;
+                resetTap();
+                return tableGesture;
             case MotionEvent.ACTION_MOVE:
                 if (!tableGesture) return false;
-                if (processMode && Math.abs(y - downY) > Math.abs(x - downX)) {
-                    scroll += (lastY - y) / 15f;
+                if (Math.abs(y - downY) >= slop || Math.abs(x - downX) >= slop) {
+                    moved = true;
+                    resetTap();
+                }
+                if (!moved) return true;
+                if (!multiTouch && processMode && Math.abs(y - downY) > Math.abs(x - downX)) {
+                    scroll += (lastY - y) / rowHeight();
                     clampScroll();
                     invalidate();
                 }
@@ -86,16 +155,17 @@ final class PanelView extends View {
             case MotionEvent.ACTION_UP:
                 if (!tableGesture) return false;
                 float dx = x - downX, dy = y - downY;
-                float slop = ViewConfiguration.get(getContext()).getScaledTouchSlop() / scale;
                 boolean swipe = Math.abs(dx) >= Math.max(20, slop) && Math.abs(dx) > Math.abs(dy) * 1.4f;
-                boolean tapHeader = Math.abs(dx) < slop && Math.abs(dy) < slop && downY <= layout.coreTop + 19;
+                boolean tap = !moved && Math.abs(dx) < slop && Math.abs(dy) < slop && inTable(x, y)
+                        && event.getEventTime() - event.getDownTime() < ViewConfiguration.getLongPressTimeout();
                 tableGesture = false;
-                processSample = pendingProcesses;
-                if (swipe || tapHeader) {
-                    processMode = !processMode;
-                    scroll = 0;
-                    performClick();
-                    onTableChanged.run();
+                if (!multiTouch && layout.cores && (swipe || (tap && downY < layout.coreTop + 18))) {
+                    processSample = pendingProcesses;
+                    switchTable(swipe);
+                } else {
+                    if (!multiTouch && tap && processMode) rowTap(event);
+                    else resetTap();
+                    processSample = pendingProcesses;
                 }
                 clampScroll();
                 setContentDescription(description());
@@ -103,6 +173,7 @@ final class PanelView extends View {
                 return true;
             case MotionEvent.ACTION_CANCEL:
                 if (!tableGesture) return false;
+                resetTap();
                 tableGesture = false;
                 processSample = pendingProcesses;
                 clampScroll();
@@ -132,6 +203,10 @@ final class PanelView extends View {
         this.mini = mini;
         items = visible;
         layout = new PanelLayout(items, mini, frame.cores.size(), cooler != null);
+        if (!layout.cores) {
+            tableGesture = false;
+            resetTap();
+        }
         clampScroll();
         int height = layout.height;
         if (this.zoom != zoom || this.maxW != maxW || this.maxH != maxH || logicalHeight != height) {
@@ -148,12 +223,16 @@ final class PanelView extends View {
     private String description() {
         MetricReader.Snapshot s = frame.metrics;
         StringBuilder out = new StringBuilder(access);
-        if (items.contains(FPS)) out.append("  FPS ").append(fpsText());
+        if (items.contains(FPS)) out.append(frame.uiFps ? "  UI FPS " : "  FPS ").append(fpsText());
         for (DisplayItem dial : layout.dials)
             out.append("  ").append(dial).append(' ').append(percent(load(dial, s))).append(' ').append(caption(dial, s));
         for (DisplayItem item : layout.summary)
             out.append("  ").append(item.label).append(' ').append(stat(item, s));
-        if (layout.cores) out.append(processMode ? "  进程 CPU 占用，可上下滑动，点击表头切换" : "  逐核频率和负载，点击表头切换进程");
+        if (layout.cores) {
+            if (processMode) out.append(applications ? "  应用" : "  全部进程")
+                    .append("，上下滑动查看 CPU 占用，双击一行确认关闭，点表头切换");
+            else out.append("  逐核频率和负载，点击表头切换进程");
+        }
         if (layout.battery && items.contains(VOLTAGE)) out.append("  电压 ").append(decimal(s.volts, "%.2f V"));
         if (layout.battery && items.contains(POWER)) out.append("  功率 ").append(watts(s));
         if (layout.disk) out.append("  读 ").append(speed(frame.readBps)).append("  写 ").append(speed(frame.writeBps));
@@ -250,7 +329,7 @@ final class PanelView extends View {
         int accent = access.equals("ROOT") ? MINT : access.equals("APP") ? BLUE : GOLD;
         if (items.contains(FPS)) {
             label(c, access, 65, 125, 13.5f, 9.5f, accent, true);
-            label(c, "FPS", 139, 161, 13.5f, 9, SUB, true);
+            label(c, frame.uiFps ? "UI FPS" : "FPS", 127, 162, 13.5f, 9, frame.uiFps ? BLUE : SUB, true);
             boolean hasFps = Float.isFinite(frame.fps);
             label(c, fpsText(), 164, 202, 13.5f, hasFps ? 12.5f : 9.5f, hasFps ? INK : SUB, true);
         } else label(c, access, 132, 202, 13.5f, 9.5f, accent, true);
@@ -363,36 +442,45 @@ final class PanelView extends View {
     }
 
     private void processRows(Canvas c, float left) {
-        float top = layout.coreTop, right = WIDTH - EDGE;
+        float top = layout.coreTop, right = WIDTH - EDGE, width = right - left;
         if (!layout.summary.isEmpty()) line(c, left, top, right, top, .75f, RULE);
-        label(c, "进程 ⇄", left, left + 55, top + 10, 10, MINT, true);
-        String mode = processSample == null ? "" : processSample.root ? "ROOT " : "APP ";
-        label(c, mode + "CPU%", right - 64, right, top + 10, 8.7f, FAINT, true);
-        if (processSample == null || processSample.rows.isEmpty()) {
-            label(c, processSample == null ? "读取进程中…" : "进程不可读 · 开启Root",
-                    left, right, top + Math.min(40, layout.coreHeight - 9), 10, FAINT, false);
+        float a = left + width * .20f, b = left + width * .43f, d = left + width * .76f;
+        label(c, "逐核", left, a, top + 9, 9.5f, SUB, true);
+        label(c, "应用", a, b, top + 9, 10.2f, applications ? MINT : SUB, true);
+        label(c, "全部进程", b, d, top + 9, 10.2f, applications ? SUB : MINT, true);
+        line(c, (applications ? a : b) + 5, top + 16, (applications ? b : d) - 5, top + 16, 1.5f, MINT);
+        String suffix = processSample == null ? "" : !processSample.root ? "局部" :
+                "兼容".equals(processSample.source) ? "兼容" : "";
+        label(c, suffix.isEmpty() ? "CPU%" : suffix + " %", d, right, top + 9, 8.9f, FAINT, true);
+        java.util.List<PanelProcesses.Row> rows = rows();
+        if (rows.isEmpty()) {
+            String msg = processSample == null ? "读取进程中…" : processSample.rows.isEmpty()
+                    ? processSample.source : "未识别应用，点全部进程";
+            label(c, msg, left, right, top + Math.min(40, layout.coreHeight - 11), 10, FAINT, false);
             return;
         }
-        // Draw within exactly the existing core table footprint.
-        int visible = visibleProcessRows(), count = processSample.rows.size();
-        float row = (layout.coreHeight - 23f) / visible;
+        int visible = visibleProcessRows(), count = rows.size();
+        float row = rowHeight();
         int first = Math.min(Math.round(scroll), Math.max(0, count - visible));
         c.save();
         c.clipRect(left, top + 18, right, layout.ratesTop - 2);
         for (int i = first; i < Math.min(first + visible, count); i++) {
-            PanelProcesses.Row process = processSample.rows.get(i);
+            PanelProcesses.Row process = rows.get(i);
             float y = top + 18 + (i - first + .5f) * row;
-            label(c, Integer.toString(i + 1), left, left + 14, y, 8.5f, MINT, true);
+            float nameLeft = left + (applications ? 2 : 32);
+            if (!applications) label(c, Integer.toString(process.pid), left, left + 29, y, 8.7f, BLUE, true);
             pen.setTypeface(medium);
             pen.setTextSize(10.5f);
             String display = process.name;
-            float nameWidth = Math.max(1, right - left - 62);
+            if (applications && process.count > 1) display += " ×" + process.count;
+            float nameWidth = right - nameLeft - 46;
             if (pen.measureText(display) > nameWidth) {
                 int end = pen.breakText(display, true, Math.max(1, nameWidth - pen.measureText("…")), null);
                 display = display.substring(0, Math.max(0, end)) + "…";
             }
-            label(c, display, left + 15, right - 45, y, 10.5f, INK, false);
-            label(c, fmt("%.1f%%", process.cpu), right - 44, right - 4, y, 10.2f, INK, true);
+            float nameEnd = nameLeft + Math.min(nameWidth, pen.measureText(display));
+            label(c, display, nameLeft, nameEnd, y, 10.5f, INK, false);
+            label(c, decimal(process.cpu, "%.1f%%"), right - 44, right - 4, y, 10.2f, INK, true);
         }
         if (count > visible) {
             float trackTop = top + 18, trackBottom = layout.ratesTop - 4;

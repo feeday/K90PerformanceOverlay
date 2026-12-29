@@ -131,6 +131,10 @@ final class PanelCounters {
             long ns = number(t[1]);
             if (ns > 0 && ns <= nowNs && nowNs - ns <= 1_500_000_000L) actual.add(ns);
         }
+        return recentRate(actual, nowNs);
+    }
+
+    private static float recentRate(TreeSet<Long> actual, long nowNs) {
         if (actual.size() < 3 || nowNs - actual.last() > 550_000_000L) return Float.NaN;
         long newest = actual.last(), oldest = newest;
         int intervals = 0;
@@ -142,6 +146,94 @@ final class PanelCounters {
         if (intervals < 2 || newest - oldest < 80_000_000L) return Float.NaN;
         float fps = intervals * 1_000_000_000f / (newest - oldest);
         return fps <= 500 ? fps : Float.NaN;
+    }
+
+    /** UI frames from one foreground process. CSV columns and window boundaries vary by ROM. */
+    static final class UiFrames {
+        private static final Pattern PID = Pattern.compile("Graphics info for pid ([0-9]+) \\[([^]]+)]");
+        private static final Pattern SINCE = Pattern.compile("Stats since:\\s*([0-9]+)");
+        private static final Pattern TOTAL = Pattern.compile("Total frames rendered:\\s*([0-9]+)");
+        private final TreeSet<Long> presents = new TreeSet<>(), completed = new TreeSet<>();
+        private int flags = -1, display = -1, done = -1;
+        private long newest, pid = -1, since = -1, total = -1;
+        private boolean selected = true;
+        private float best = Float.NaN;
+        private final long endNs;
+
+        UiFrames(long endNs) { this.endNs = endNs; }
+
+        void add(String line, String pkg) {
+            String data = line.trim();
+            if (data.startsWith("** Graphics info for pid ")) {
+                flush();
+                Matcher match = PID.matcher(data);
+                selected = match.find() && pkg.equals(match.group(2));
+                if (selected) pid = number(match.group(1));
+                return;
+            }
+            if (!selected) return;
+            if (data.startsWith("Total frames rendered:")) {
+                Matcher match = TOTAL.matcher(data);
+                if (match.find()) total = number(match.group(1));
+            } else if (data.startsWith("Stats since:")) {
+                Matcher match = SINCE.matcher(data);
+                if (match.find()) since = number(match.group(1));
+            } else if (data.startsWith("---PROFILEDATA---")) {
+                flush();
+            } else if (data.startsWith("Flags,")) {
+                flush();
+                String[] columns = data.split(",");
+                for (int i = 0; i < columns.length; i++) {
+                    switch (columns[i].trim()) {
+                        case "Flags": flags = i; break;
+                        case "DisplayPresentTime": display = i; break;
+                        case "FrameCompleted": done = i; break;
+                    }
+                }
+            } else if (flags >= 0) {
+                String[] t = data.split(",");
+                if (flags >= t.length || number(t[flags]) != 0) return;
+                collect(t, display, presents);
+                collect(t, done, completed);
+            }
+        }
+
+        private void collect(String[] t, int pos, TreeSet<Long> target) {
+            if (pos < 0 || pos >= t.length) return;
+            long ns = number(t[pos]);
+            if (ns > 0 && ns <= endNs && endNs - ns <= 1_500_000_000L) target.add(ns);
+        }
+
+        private void flush() {
+            // Windows may render simultaneously. Never interleave their timestamp histories.
+            TreeSet<Long> values = presents;
+            float rate = recentRate(values, endNs);
+            if (!Float.isFinite(rate)) {
+                values = completed;
+                rate = recentRate(values, endNs);
+            }
+            if (Float.isFinite(rate) && values.last() > newest) {
+                best = rate;
+                newest = values.last();
+            }
+            flags = display = done = -1;
+            presents.clear();
+            completed.clear();
+        }
+
+        float rate() { flush(); return best; }
+
+        // Low-activity launchers often have only one new frame (or none). An unchanged,
+        // valid counter from a second snapshot is evidence of zero new UI frames.
+        float delta(UiFrames previous) {
+            if (previous == null || total < 0 || previous.total < 0 || total < previous.total
+                    || pid != previous.pid || since != previous.since || (pid < 0 && since < 0))
+                return Float.NaN;
+            long dt = endNs - previous.endNs;
+            if (dt < 150_000_000L || dt > 4_000_000_000L) return Float.NaN;
+            double fps = (total - previous.total) * 1e9 / dt;
+            return fps <= 500 ? (float) fps : Float.NaN;
+        }
     }
 
     /** Use actual elapsed time reported by simpleperf, never infer instructions from clock rate. */

@@ -25,6 +25,9 @@ final class PanelReader {
     private String lastFpsPackage = "";
     private long lastFpsAt = Long.MIN_VALUE;
     private float lastFps = Float.NaN;
+    private boolean lastUi;
+    private PanelCounters.UiFrames previousUi;
+    private float uiDelta = Float.NaN;
 
     static final class Frame {
         final MetricReader.Snapshot metrics;
@@ -32,7 +35,7 @@ final class PanelReader {
         final Map<Integer, Float> loads = new HashMap<>(), instructions = new HashMap<>();
         float ddrMHz = Float.NaN, fps = Float.NaN;
         String fpsHint = "—";
-        boolean fpsHeld;
+        boolean fpsHeld, uiFps;
         double readBps = Double.NaN, writeBps = Double.NaN;
         String storage = "I/O";
         Frame(MetricReader.Snapshot metrics) { this.metrics = metrics; }
@@ -48,32 +51,13 @@ final class PanelReader {
             root.at = extra.at;
             root.values.putAll(extra.nodes);
             root.state = "ROOT";
-            frame.fpsHint = extra.fpsHint;
-            // A brief missing sample is common during a BLAST layer replacement. Never carry
-            // a value across a foreground-package change or show a refresh rate as measured FPS.
-            if (!extra.foreground.equals(lastFpsPackage)) {
-                lastFps = Float.NaN;
-                lastFpsAt = Long.MIN_VALUE;
-                lastFpsPackage = extra.foreground;
-            }
-            if (Float.isFinite(extra.fps) && now >= extra.fpsAt && now - extra.fpsAt <= 3500) {
-                lastFps = frame.fps = extra.fps;
-                lastFpsAt = extra.fpsAt;
-                frame.fpsHeld = now - extra.fpsAt > 2500;
-            } else if (!extra.foreground.isEmpty() && Float.isFinite(lastFps)
-                    && now >= lastFpsAt && now - lastFpsAt <= 4000) {
-                frame.fps = lastFps;
-                frame.fpsHeld = true;
-            }
             frame.instructions.putAll(extra.inst);
             supplement(s, root.values);
         } else {
             extra = null;
             privileged = new PanelCounters.Cpu();
-            lastFpsPackage = "";
-            lastFps = Float.NaN;
-            lastFpsAt = Long.MIN_VALUE;
         }
+        readFps(frame, extra, now);
         CpuDiagnostics.Reading hw = diagnostics.samplePanel(root);
         s.addHardware(hw);
         for (CpuDiagnostics.Core core : hw.cores) frame.cores.put(core.id, core);
@@ -87,6 +71,38 @@ final class PanelReader {
         }
         sampleDisk(frame, extra, now);
         return frame;
+    }
+
+    void readFps(Frame frame, PanelRoot.Sample extra, long now) {
+        if (extra == null || !extra.fresh(now) || !extra.foreground.equals(lastFpsPackage)
+                || extra.foreground.isEmpty()) {
+            lastFps = uiDelta = Float.NaN;
+            lastFpsAt = Long.MIN_VALUE;
+            lastFpsPackage = "";
+            previousUi = null;
+        }
+        if (extra == null || !extra.fresh(now)) return;
+        frame.fpsHint = extra.fpsHint;
+        lastFpsPackage = extra.foreground;
+        if (previousUi != extra.ui) {
+            uiDelta = extra.ui.delta(previousUi);
+            previousUi = extra.ui;
+        }
+        float ui = Float.isFinite(extra.uiRate) ? extra.uiRate : uiDelta;
+        if (Float.isFinite(extra.fps) && now >= extra.fpsAt && now - extra.fpsAt <= 3500) {
+            lastFps = frame.fps = extra.fps;
+            lastFpsAt = extra.fpsAt;
+            lastUi = false;
+        } else if (!extra.foreground.isEmpty() && Float.isFinite(ui)) {
+            lastFps = frame.fps = ui;
+            lastFpsAt = extra.at;
+            lastUi = frame.uiFps = true;
+        } else if (Float.isFinite(lastFps) && now >= lastFpsAt && now - lastFpsAt <= 4000) {
+            frame.fps = lastFps;
+            frame.uiFps = lastUi;
+            frame.fpsHeld = true;
+        }
+        if (Float.isFinite(frame.fps) && now - lastFpsAt > 2500) frame.fpsHeld = true;
     }
 
     private static void supplement(MetricReader.Snapshot s, Map<String, String> values) {

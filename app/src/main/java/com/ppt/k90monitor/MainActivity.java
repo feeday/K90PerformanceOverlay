@@ -263,8 +263,8 @@ public class MainActivity extends Activity {
         options.addView(su, new LinearLayout.LayoutParams(-1, -2));
 
         TextView hint = new TextView(this);
-        hint.setText("默认免 Root。开启后由 su 只读补充硬件节点、前台图层帧时间和可用的指令计数。拒绝或超时会回退，重新勾选可重试。\n"
-                + "轻触仪表收起或展开，拖动定位，长按松开关闭。— 表示暂时不可读。电池功率充电为正，耗电为负。");
+        hint.setText("开启 Root 后可读取硬件、前台帧率和进程。点逐核表头进入列表，切换应用 / 全部进程，上下滑动查看。双击普通应用或进程并确认后关闭。\n"
+                + "UI FPS 为前台界面绘制帧率。点表格外区域收起或展开，拖动定位，长按松开关闭。电池功率充电为正，耗电为负。");
         hint.setTextSize(13);
         hint.setTextColor(0xff455d70);
         hint.setPadding(dp(6), dp(3), dp(6), dp(6));
