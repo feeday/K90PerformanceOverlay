@@ -2,6 +2,11 @@ name: Build APK
 
 on:
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "Publish the tested APK to GitHub Releases"
+        type: boolean
+        default: false
   push:
     branches: [ "main" ]
     paths:
@@ -104,3 +109,61 @@ jobs:
             BUILD_INFO.txt
           if-no-files-found: error
           retention-days: 30
+
+  release:
+    name: Publish verified APK to GitHub Releases
+    needs: build
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'workflow_dispatch' && inputs.publish_release) ||
+       (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[release] ')))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout release source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Download tested APK
+        uses: actions/download-artifact@v4
+        with:
+          name: K90PerformanceOverlay-APK
+          path: release-apk
+
+      - name: Publish versioned APK and checksum
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="$(sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([0-9]+\.[0-9]+(\.[0-9]+)?)"[[:space:]]*$/\1/p' app/build.gradle.kts)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
+          tag="v$version"
+          grep -Fx "commit=$GITHUB_SHA" release-apk/BUILD_INFO.txt
+          grep -Fx "versionName = \"$version\"" release-apk/BUILD_INFO.txt
+          (
+            cd release-apk
+            sha256sum -c K90PerformanceOverlay-debug.apk.sha256
+          )
+          apk="K90PerformanceOverlay-$tag-debug.apk"
+          mv release-apk/K90PerformanceOverlay-debug.apk "release-apk/$apk"
+          (
+            cd release-apk
+            sha256sum "$apk" > "$apk.sha256"
+          )
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $tag already exists; refusing to overwrite."
+            exit 1
+          fi
+          notes=()
+          if [[ -f ".github/release-notes/$tag.md" ]]; then
+            notes=(--notes-file ".github/release-notes/$tag.md")
+          else
+            notes=(--generate-notes)
+          fi
+          gh release create "$tag" \
+            "release-apk/$apk" "release-apk/$apk.sha256" release-apk/BUILD_INFO.txt \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "K90 性能悬浮监控 $tag" "${notes[@]}" --latest

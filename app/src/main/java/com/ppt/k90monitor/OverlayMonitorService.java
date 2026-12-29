@@ -746,7 +746,7 @@ public class OverlayMonitorService extends Service {
         Notification.Builder b = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(this, CHANNEL_ID) : new Notification.Builder(this);
         return b.setContentTitle("K90 性能悬浮监控")
                 .setContentText("温度模式 / 全部模式 / 融合仪表")
-                .setSmallIcon(android.R.drawable.stat_notify_sync)
+                .setSmallIcon(R.drawable.ic_monitor_notification)
                 .setContentIntent(content)
                 .setOngoing(true)
                 .addAction(new Notification.Action.Builder(null, "停止", stopPi).build())

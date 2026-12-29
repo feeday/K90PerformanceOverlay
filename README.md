@@ -4,7 +4,9 @@
 
 面向 **Redmi K90 / 小米平板 8 Pro / HyperOS / Android 及其他兼容设备** 的轻量悬浮性能监控 APK。设备支持取决于系统节点访问权限。
 
-当前版本 **7.5**（电池功率方向校正、挖孔均温与双行网速、小屏输入条、按模式自定义显示项）
+当前版本 **7.7**（自适应性能仪表图标、进程列表切换与上下滑动、FPS 采样恢复）
+
+[下载最新版本 APK](https://github.com/feeday/K90PerformanceOverlay/releases/latest)
 
 项目核心目标：**普通权限、无需 Root、无需 Shizuku，也能稳定显示 K90 的系统性能、温度和实时网速。**
 

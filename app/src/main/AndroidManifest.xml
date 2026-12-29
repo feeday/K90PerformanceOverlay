@@ -22,6 +22,8 @@
         android:name=".K90Application"
         android:allowBackup="false"
         android:label="K90 性能悬浮监控"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
         android:theme="@style/AppTheme">
 
         <activity android:name=".BackupActivity" android:exported="false"
