@@ -25,16 +25,28 @@ enum DisplayItem {
     DisplayItem(String label) { this.label = label; }
 
     static EnumSet<DisplayItem> choices(String mode) {
-        if (MODE_TEMP.equals(mode)) return EnumSet.of(CLOCK, CPU_TEMP, GPU_TEMP, BAT_TEMP, DDR, DOWN, UP, COOLER);
+        if (MODE_TEMP.equals(mode)) return EnumSet.of(CLOCK, CPU_TEMP, GPU_TEMP, BAT_TEMP, DDR, POWER, DOWN, UP, COOLER);
         if (MODE_PANEL.equals(mode)) return EnumSet.of(CPU, GPU, BAT, RAM, CPU_TEMP, GPU_TEMP, MEMORY,
                 DDR, CORES, INSTRUCTIONS, VOLTAGE, POWER, DISK, DOWN, UP, FPS, COOLER, CHAT, FTP);
-        return EnumSet.of(LOAD, CLOCK, CPU_TEMP, GPU_TEMP, BAT_TEMP, MEMORY, DDR, DOWN, UP, COOLER, FTP);
+        return EnumSet.of(LOAD, CLOCK, CPU_TEMP, GPU_TEMP, BAT_TEMP, MEMORY, DDR, POWER, DOWN, UP, COOLER, FTP);
     }
 
     static EnumSet<DisplayItem> defaults(String mode) {
         EnumSet<DisplayItem> items = choices(mode);
-        if (!MODE_TEMP.equals(mode) && !MODE_PANEL.equals(mode)) items.remove(DDR);
+        if (MODE_TEMP.equals(mode)) {
+            items.removeAll(temperatures());
+            items.add(CPU_TEMP);
+        } else if (!MODE_PANEL.equals(mode)) items.remove(DDR);
         return items;
+    }
+
+    static EnumSet<DisplayItem> temperatures() {
+        return EnumSet.of(CPU_TEMP, GPU_TEMP, BAT_TEMP, DDR);
+    }
+
+    static DisplayItem temperatureSource(EnumSet<DisplayItem> items) {
+        for (DisplayItem item : temperatures()) if (items.contains(item)) return item;
+        return null;
     }
 
     static String key(String mode) { return "visible_items_" + mode; }
@@ -51,6 +63,14 @@ enum DisplayItem {
         if (saved == null) return defaults(mode);
         EnumSet<DisplayItem> items = choices(mode);
         items.removeIf(item -> !saved.contains(item.name()));
+        if (MODE_TEMP.equals(mode)) {
+            // Older versions allowed multiple inputs for the combined temperature.
+            DisplayItem source = temperatureSource(items);
+            if (source != null) {
+                items.removeAll(temperatures());
+                items.add(source);
+            }
+        }
         return usable(items) ? items : defaults(mode);
     }
 

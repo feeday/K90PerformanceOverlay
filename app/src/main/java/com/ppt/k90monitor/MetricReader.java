@@ -45,7 +45,7 @@ public class MetricReader {
             readMemory(s);
         }
         s.addHardware(cpuDiagnostics.samplePanel(null));
-        s.batteryTempC = readBatteryTemp();
+        readBattery(s);
         return s;
     }
 
@@ -65,6 +65,12 @@ public class MetricReader {
         readMemory(s);
         s.gpuUsage = readGpuUsage();
         s.gpuFreqMHz = readGpuFreqMHz();
+        readBattery(s);
+        return s;
+    }
+
+    // Compact, full and dashboard modes share one battery broadcast per sample.
+    private void readBattery(Snapshot s) {
         try {
             Intent i = context.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
             if (i != null) {
@@ -81,7 +87,6 @@ public class MetricReader {
             BatteryManager manager = context.getSystemService(BatteryManager.class);
             if (manager != null) s.microamps = manager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW);
         } catch (RuntimeException ignored) { }
-        return s;
     }
 
     // CPU usage fallback order:
@@ -427,15 +432,22 @@ public class MetricReader {
         PanelCounters.Flow flow = PanelCounters.Flow.UNKNOWN;
         float ddrC = Float.NaN;
 
+        String powerText() {
+            float value = PanelCounters.power(volts, microamps, flow);
+            if (!Float.isFinite(value)) return "—";
+            return Math.abs(value) < .005f ? "0.00" : String.format(Locale.US, "%+.2f", value);
+        }
+
         // Keep exactly one reading per component, even with many CPU thermal zones.
         void addHardware(CpuDiagnostics.Reading hw) {
             long peak = hw.peak();
             if (peak > 0) cpuFreqMHz = peak / 1000f;
+            CpuDiagnostics.Zone cpu = hw.hottestCpu();
+            cpuTempC = cpu == null ? Float.NaN : cpu.temp;
             for (CpuDiagnostics.Zone z : hw.zones) {
                 if (!Float.isFinite(z.temp)) continue;
                 String name = z.type.toLowerCase(Locale.ROOT);
-                if (CpuDiagnostics.cpuZone(name)) cpuTempC = hotter(cpuTempC, z.temp);
-                else if (name.contains("gpu")) gpuTempC = hotter(gpuTempC, z.temp);
+                if (name.contains("gpu")) gpuTempC = hotter(gpuTempC, z.temp);
                 else if (name.contains("ddr") || name.contains("dram")) ddrC = hotter(ddrC, z.temp);
             }
         }

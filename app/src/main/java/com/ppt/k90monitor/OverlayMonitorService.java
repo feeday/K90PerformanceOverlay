@@ -21,6 +21,9 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.Settings;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
@@ -38,8 +41,8 @@ public class OverlayMonitorService extends Service {
     public static final String PREFS = "k90_monitor_prefs";
     public static final String KEY_MODE = "display_mode";
     static final String KEY_DOCK = "temperature_camera_dock";
-    static final boolean IS_K90 = "2510DRK44C".equalsIgnoreCase(Build.MODEL)
-            || "Redmi K90".equalsIgnoreCase(Build.MODEL) || "annibale".equalsIgnoreCase(Build.DEVICE);
+    static final CutoutLayout.Device DEVICE = CutoutLayout.Device.identify(Build.MODEL, Build.DEVICE);
+    static final boolean CENTER_CAMERA = DEVICE != CutoutLayout.Device.OTHER;
     public static final String MODE_TEMP = "temperature";
     public static final String MODE_FULL = "full";
 
@@ -116,6 +119,10 @@ public class OverlayMonitorService extends Service {
             revision++;
             configurePanelRoot();
         }
+        if (KEY_DOCK.equals(key) && MODE_TEMP.equals(mode) && compact != null) {
+            resetDock();
+            renderCompact();
+        }
         if (KEY_ZOOM.equals(key) && panelFrame != null) fitPanel();
     };
 
@@ -161,11 +168,11 @@ public class OverlayMonitorService extends Service {
     }
 
     static String displayMode(SharedPreferences prefs) {
-        return prefs.getString(KEY_MODE, IS_K90 ? MODE_TEMP : MODE_FULL);
+        return prefs.getString(KEY_MODE, CENTER_CAMERA ? MODE_TEMP : MODE_FULL);
     }
 
     static boolean dockEnabled(SharedPreferences prefs) {
-        return Build.VERSION.SDK_INT >= 30 && prefs.getBoolean(KEY_DOCK, IS_K90);
+        return Build.VERSION.SDK_INT >= 30 && prefs.getBoolean(KEY_DOCK, CENTER_CAMERA);
     }
 
     private long lastFtpDownBytes;
@@ -380,6 +387,7 @@ public class OverlayMonitorService extends Service {
                 visible.contains(BAT_TEMP) ? "BAT " + temp(s.batteryTempC) : null);
         if (visible.contains(MEMORY)) addLine(out, "RAM", gb(s.memUsedBytes) + " / " + gb(s.memTotalBytes), pct(s.memUsage));
         if (visible.contains(DDR)) addLine(out, "DDR", temp(s.ddrC));
+        if (visible.contains(POWER)) addLine(out, "PWR", PanelView.watts(s));
         addLine(out, "NET", visible.contains(DOWN) ? "↓" + speed(n.downBytesPerSec) : null,
                 visible.contains(UP) ? "↑" + speed(n.upBytesPerSec) : null);
         if (hasLiveRedMagic && visible.contains(COOLER)) {
@@ -410,15 +418,23 @@ public class OverlayMonitorService extends Service {
                                         EnumSet<DisplayItem> items) {
         String frequency = !items.contains(CLOCK) ? null : Float.isFinite(s.cpuFreqMHz) && s.cpuFreqMHz > 0
                 ? String.format(Locale.US, "%.2f", s.cpuFreqMHz / 1000f) : "—";
-        boolean thermal = items.contains(CPU_TEMP) || items.contains(GPU_TEMP)
-                || items.contains(BAT_TEMP) || items.contains(DDR);
-        String average = thermal ? CutoutLayout.mean(items.contains(CPU_TEMP) ? s.cpuTempC : Float.NaN,
-                items.contains(GPU_TEMP) ? s.gpuTempC : Float.NaN, items.contains(BAT_TEMP) ? s.batteryTempC : Float.NaN,
-                items.contains(DDR) ? s.ddrC : Float.NaN) : null;
-        return new CutoutLayout.Readout(frequency, average,
-                items.contains(COOLER) && Float.isFinite(cooler) ? Math.round(cooler) + "°" : null,
+        DisplayItem source = temperatureSource(items);
+        String label = null, temperature = null;
+        if (source != null) {
+            float value;
+            switch (source) {
+                case GPU_TEMP -> { label = "GPU"; value = s.gpuTempC; }
+                case BAT_TEMP -> { label = "BAT"; value = s.batteryTempC; }
+                case DDR -> { label = "DDR"; value = s.ddrC; }
+                default -> { label = "TEMP"; value = s.cpuTempC; }
+            }
+            temperature = Float.isFinite(value) ? String.format(Locale.US, "%.1f", value) : "—";
+        }
+        return new CutoutLayout.Readout(frequency, label, temperature,
+                items.contains(POWER) ? s.powerText() : null,
                 items.contains(DOWN) ? compactSpeed(n.downBytesPerSec) : null,
-                items.contains(UP) ? compactSpeed(n.upBytesPerSec) : null);
+                items.contains(UP) ? compactSpeed(n.upBytesPerSec) : null,
+                items.contains(COOLER) && Float.isFinite(cooler) ? Integer.toString(Math.round(cooler)) : null);
     }
 
     private void showPanel(PanelReader.Frame frame, String access, RedMagicBridgeReader.State cooler,
@@ -644,8 +660,9 @@ public class OverlayMonitorService extends Service {
             panelDragging = false;
             fitPanel();
         }
-        if (dock != null) {
-            dock.refresh();
+        if (compact != null) {
+            dockFailed = false;
+            if (dock != null) dock.refresh();
             renderCompact();
         }
     }
@@ -692,7 +709,7 @@ public class OverlayMonitorService extends Service {
         text.setTextSize(11);
         text.setMaxLines(2);
         int screen = screenWidthPx();
-        int budget = Math.max(1, Math.min(dp(180), screen - dp(16)));
+        int budget = Math.max(1, Math.min(dp(235), screen - dp(16)));
         String line1 = compact.top, line2 = compact.bottom;
         String content = compact.text();
         float widest = Math.max(text.getPaint().measureText(line1), text.getPaint().measureText(line2));
@@ -700,13 +717,26 @@ public class OverlayMonitorService extends Service {
             text.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, text.getTextSize() * budget / (widest + 1));
         }
         text.setMaxWidth(budget + 2);
-        text.setText(content);
+        SpannableString styled = new SpannableString(content);
+        highlight(styled, "CPU", CapsulePainter.MINT);
+        highlight(styled, compact.tempLabel, CapsulePainter.AMBER);
+        highlight(styled, "PWR", CapsulePainter.LILAC);
+        highlight(styled, "NET", CapsulePainter.SKY);
+        highlight(styled, "↓", CapsulePainter.MINT);
+        highlight(styled, "↑", CapsulePainter.SKY);
+        text.setText(styled);
         overlay.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED);
         int oldX = lp.x, oldY = lp.y;
         clampFreePosition(screen);
         if (oldX != lp.x || oldY != lp.y) {
             try { windowManager.updateViewLayout(overlay, lp); } catch (RuntimeException ignored) { }
         }
+    }
+
+    private static void highlight(SpannableString text, String label, int color) {
+        if (label == null) return;
+        int at = text.toString().indexOf(label);
+        if (at >= 0) text.setSpan(new ForegroundColorSpan(color), at, at + label.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
     }
 
     private void clampFreePosition(int screenWidth) {
@@ -753,7 +783,7 @@ public class OverlayMonitorService extends Service {
         stop.setAction("STOP");
         PendingIntent stopPi = PendingIntent.getService(this, 2, stop, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         Notification.Builder b = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(this, CHANNEL_ID) : new Notification.Builder(this);
-        return b.setContentTitle("K90 性能悬浮监控")
+        return b.setContentTitle(getString(R.string.monitor_name))
                 .setContentText("温度模式 / 全部模式 / 融合仪表")
                 .setSmallIcon(R.drawable.ic_monitor_notification)
                 .setContentIntent(content)

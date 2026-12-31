@@ -11,6 +11,8 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.widget.CheckBox;
 import android.widget.LinearLayout;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
@@ -32,6 +34,7 @@ final class DisplayOptions {
     private final AlertDialog dialog;
     private final TextView notice;
     private View preview;
+    private RadioGroup sources;
 
     DisplayOptions(Activity activity, SharedPreferences prefs, String mode) {
         this.activity = activity;
@@ -59,7 +62,7 @@ final class DisplayOptions {
         } else if (MODE_TEMP.equals(mode)) {
             preview = new DockPreview(activity);
             body.addView(preview, new LinearLayout.LayoutParams(-1, dp(44)));
-            note("示例数据。勾选的温度取平均值，缺失项自动跳过。取消所有温度可只看频率或网速。");
+            note("示例数据。TEMP 显示可读 CPU 核心中的最高温度，可切换为其他单项。PWR 为电池功率，充电为正，放电为负。");
         }
         for (DisplayItem item : DisplayItem.choices(mode)) {
             if (MODE_PANEL.equals(mode)) {
@@ -68,8 +71,11 @@ final class DisplayOptions {
                 if (item == CORES) heading("详细读数");
                 if (item == CHAT) heading("操作区");
             }
-            if (MODE_TEMP.equals(mode) && item == CPU_TEMP) heading("均温来源");
-            if (MODE_TEMP.equals(mode) && item == DOWN) heading("网速和扩展");
+            if (MODE_TEMP.equals(mode)) {
+                if (item == CPU_TEMP) addTemperatureSources();
+                if (temperatures().contains(item)) continue;
+                if (item == POWER) heading("功率、网速和扩展");
+            }
             CheckBox check = new CheckBox(activity);
             check.setText(MODE_TEMP.equals(mode) && item == COOLER ? "背夹温度（仅自由小窗）" : item.label);
             check.setTextSize(15);
@@ -86,10 +92,54 @@ final class DisplayOptions {
         }
     }
 
+    private void addTemperatureSources() {
+        heading("温度来源 · 单选");
+        sources = new RadioGroup(activity);
+        body.addView(sources, new LinearLayout.LayoutParams(-1, -2));
+        for (DisplayItem item : temperatures()) {
+            addSource(item, switch (item) {
+                case CPU_TEMP -> "TEMP   CPU 核心热点";
+                case GPU_TEMP -> "GPU     图形处理器";
+                case BAT_TEMP -> "BAT      电池";
+                default -> "DDR     内存";
+            });
+        }
+        addSource(null, "隐藏温度");
+        selectSource(temperatureSource(selected));
+        sources.setOnCheckedChangeListener((group, id) -> {
+            RadioButton source = group.findViewById(id);
+            selected.removeAll(temperatures());
+            if (source != null && source.getTag() != null) selected.add((DisplayItem) source.getTag());
+            refresh();
+        });
+    }
+
+    private void addSource(DisplayItem item, String title) {
+        RadioButton source = new RadioButton(activity);
+        source.setId(View.generateViewId());
+        source.setTag(item);
+        source.setText(title);
+        source.setMinHeight(dp(42));
+        source.setTextColor(0xff20384a);
+        source.setTextSize(15);
+        sources.addView(source, new RadioGroup.LayoutParams(-1, -2));
+    }
+
+    private void selectSource(DisplayItem item) {
+        for (int i = 0; i < sources.getChildCount(); i++) {
+            View source = sources.getChildAt(i);
+            if (source.getTag() == item) {
+                sources.check(source.getId());
+                return;
+            }
+        }
+    }
+
     void show() {
         dialog.show();
         dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
             EnumSet<DisplayItem> defaults = DisplayItem.defaults(mode);
+            if (sources != null) selectSource(temperatureSource(defaults));
             checks.forEach((item, check) -> check.setChecked(defaults.contains(item)));
         });
         refresh();
@@ -152,9 +202,10 @@ final class DisplayOptions {
         private final CapsulePainter painter = new CapsulePainter();
         DockPreview(Context context) { super(context); }
         @Override protected void onDraw(Canvas c) {
-            CutoutLayout geometry = CutoutLayout.fit(944, 2048, 2.4f, CutoutLayout.estimateK90(944, 2048, 0));
+            CutoutLayout geometry = CutoutLayout.fit(944, 2048, 2.4f, CutoutLayout.estimate(CutoutLayout.Device.K100_PRO_MAX, 944, 2048, 0, 120));
             CutoutLayout.Readout data = OverlayMonitorService.readout(example, network, Float.NaN, selected);
             float scale = Math.min(getWidth() / (float) geometry.frame.width(), dp(32) / (float) geometry.frame.height());
+            if (prefs.getBoolean(CameraDock.KEY_LEFT_ONLY, false)) geometry = geometry.leftOnly(944);
             geometry = geometry.forReadout(data);
             c.save();
             c.translate((getWidth() - geometry.frame.width() * scale) / 2,

@@ -10,13 +10,21 @@ android {
         applicationId = "com.ppt.k90monitor"
         minSdk = 26
         targetSdk = 36
-        versionCode = 32
-        versionName = "7.8"
+        versionCode = 33
+        versionName = "7.9"
+        resValue("string", "monitor_name", "K90 性能悬浮监控")
     }
 
     testOptions.unitTests.isIncludeAndroidResources = true
 
     buildTypes {
+        debug {
+            // Optional separate install when an older debug build has a different signing key.
+            if (providers.gradleProperty("k100Preview").orNull == "true") {
+                applicationIdSuffix = ".k100"
+                resValue("string", "monitor_name", "K100 悬浮监控测试版")
+            }
+        }
         release {
             isMinifyEnabled = false
         }

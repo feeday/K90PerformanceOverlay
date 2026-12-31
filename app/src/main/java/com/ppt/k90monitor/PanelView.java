@@ -311,8 +311,8 @@ final class PanelView extends View {
     }
 
     static String watts(MetricReader.Snapshot s) {
-        float value = PanelCounters.power(s.volts, s.microamps, s.flow);
-        return Math.abs(value) < .005f ? "0.00 W" : decimal(value, "%+.2f W");
+        String value = s.powerText();
+        return NA.equals(value) ? NA : value + " W";
     }
 
     private String fpsText() {
@@ -325,7 +325,7 @@ final class PanelView extends View {
         line(c, 17, 8, 21, 19, 1.7f, MINT);
         line(c, 21, 19, 24, 13, 1.7f, MINT);
         line(c, 24, 13, 28, 13, 1.7f, MINT);
-        label(c, "K90", 32, 62, 13.5f, 12, INK, true);
+        label(c, OverlayMonitorService.DEVICE.label, 30, 64, 13.5f, 12, INK, true);
         int accent = access.equals("ROOT") ? MINT : access.equals("APP") ? BLUE : GOLD;
         if (items.contains(FPS)) {
             label(c, access, 65, 125, 13.5f, 9.5f, accent, true);

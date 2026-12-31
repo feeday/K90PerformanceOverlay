@@ -72,7 +72,7 @@ public class MainActivity extends Activity {
         try {
             installedVersion = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (android.content.pm.PackageManager.NameNotFoundException ignored) { }
-        title.setText("K90 性能悬浮监控" + (installedVersion == null || installedVersion.isEmpty() ? "" : " " + installedVersion));
+        title.setText(getString(R.string.monitor_name) + (installedVersion == null || installedVersion.isEmpty() ? "" : " " + installedVersion));
         title.setTextSize(24);
         title.setTextColor(Color.rgb(20, 20, 20));
         title.setPadding(0, dp(8), 0, dp(8));
@@ -127,9 +127,7 @@ public class MainActivity extends Activity {
             dock.setText("温度模式贴合挖孔");
             dock.setTextColor(Color.DKGRAY);
             dock.setChecked(OverlayMonitorService.dockEnabled(prefs));
-            dock.setOnCheckedChangeListener((button, checked) ->
-                    prefs.edit().putBoolean(OverlayMonitorService.KEY_DOCK, checked).apply());
-            if (OverlayMonitorService.IS_K90) {
+            if (OverlayMonitorService.CENTER_CAMERA) {
                 LinearLayout dockRow = new LinearLayout(this);
                 dockRow.setGravity(Gravity.CENTER_VERTICAL);
                 dockRow.addView(dock, new LinearLayout.LayoutParams(0, -2, 1f));
@@ -141,8 +139,21 @@ public class MainActivity extends Activity {
                 dockOptions.addView(dock, new LinearLayout.LayoutParams(-1, -2));
             }
 
+            CheckBox leftOnly = new CheckBox(this);
+            leftOnly.setText("竖屏只在镜头左侧显示（避开右侧状态图标）");
+            leftOnly.setTextColor(Color.DKGRAY);
+            leftOnly.setChecked(prefs.getBoolean(CameraDock.KEY_LEFT_ONLY, false));
+            leftOnly.setOnCheckedChangeListener((button, checked) ->
+                    prefs.edit().putBoolean(CameraDock.KEY_LEFT_ONLY, checked).apply());
+            leftOnly.setEnabled(dock.isChecked());
+            dockOptions.addView(leftOnly, new LinearLayout.LayoutParams(-1, -2));
+            dock.setOnCheckedChangeListener((button, checked) -> {
+                leftOnly.setEnabled(checked);
+                prefs.edit().putBoolean(OverlayMonitorService.KEY_DOCK, checked).apply();
+            });
+
             TextView dockNote = new TextView(this);
-            dockNote.setText("左侧为 CPU 频率，右侧为 CPU、GPU、电池和 DDR 可读温度的均值。上排显示 ↓ 下载，下排显示 ↑ 上传。拖离可自由移动，拖回镜头附近可重新贴合。");
+            dockNote.setText("CPU 频率 · TEMP 核心温度 · PWR 电池功率 · NET ↓ 下载 ↑ 上传。可自定义温度来源。拖离可自由移动，拖回镜头附近可重新贴合。");
             dockNote.setTextSize(13);
             dockNote.setTextColor(Color.DKGRAY);
             dockNote.setPadding(0, 0, 0, dp(4));
@@ -301,12 +312,14 @@ public class MainActivity extends Activity {
             controls.addView(b, weightedButton());
         }
         AlertDialog dialog = new AlertDialog.Builder(this)
-                .setMessage("默认上移半个数字高度。贴合挖孔时调整立即生效，横屏自动换向，靠近屏幕边缘时自动限位。")
+                .setMessage((OverlayMonitorService.DEVICE == CutoutLayout.Device.K90
+                        ? "默认上移半个数字高度。" : "默认对齐镜头中心。")
+                        + "贴合时调整立即生效，横屏自动换向，靠近屏幕边缘时自动限位。")
                 .setView(controls)
                 .setPositiveButton("完成", null)
                 .create();
         Runnable update = () -> {
-            int px = prefs.getInt(CameraDock.KEY_TRIM, 0);
+            int px = prefs.getInt(CameraDock.trimKey(), 0);
             String offset = px == 0 ? "默认" : (px > 0 ? "额外上移 " : "额外下移 ") + Math.abs(px) + " px";
             dialog.setTitle("挖孔位置 · " + offset);
             up.setEnabled(px < CameraDock.MAX_TRIM);
@@ -314,8 +327,8 @@ public class MainActivity extends Activity {
             reset.setEnabled(px != 0);
         };
         View.OnClickListener adjust = v -> {
-            int px = prefs.getInt(CameraDock.KEY_TRIM, 0);
-            prefs.edit().putInt(CameraDock.KEY_TRIM, v == reset ? 0 : px + (v == up ? 1 : -1)).apply();
+            int px = prefs.getInt(CameraDock.trimKey(), 0);
+            prefs.edit().putInt(CameraDock.trimKey(), v == reset ? 0 : px + (v == up ? 1 : -1)).apply();
             update.run();
         };
         up.setOnClickListener(adjust);
@@ -409,7 +422,7 @@ public class MainActivity extends Activity {
         }
         Intent i = new Intent(this, OverlayMonitorService.class);
         if (Build.VERSION.SDK_INT >= 26) startForegroundService(i); else startService(i);
-        Toast.makeText(this, "K90 悬浮监控已启动", Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, "悬浮监控已启动", Toast.LENGTH_SHORT).show();
     }
 
     private int readPort() {

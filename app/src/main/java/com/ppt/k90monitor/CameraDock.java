@@ -15,6 +15,7 @@ import android.view.Display;
 import android.view.DisplayCutout;
 import android.view.Gravity;
 import android.view.View;
+import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.WindowMetrics;
 
@@ -24,7 +25,11 @@ import java.util.List;
 @android.annotation.TargetApi(30)
 final class CameraDock implements DisplayManager.DisplayListener, SharedPreferences.OnSharedPreferenceChangeListener {
     static final String KEY_TRIM = "k90_camera_trim_px";
-    static final int MAX_TRIM = 24;
+    static final String KEY_LEFT_ONLY = "camera_readings_left_only";
+    static final int MAX_TRIM = 48;
+    static String trimKey() {
+        return OverlayMonitorService.DEVICE == CutoutLayout.Device.K100_PRO_MAX ? "k100_camera_trim_px" : KEY_TRIM;
+    }
     private final SharedPreferences prefs;
     private final DisplayManager displays;
     private final Display display;
@@ -47,7 +52,7 @@ final class CameraDock implements DisplayManager.DisplayListener, SharedPreferen
         this.changed = changed;
         refresh();
         displays.registerDisplayListener(this, handler);
-        if (OverlayMonitorService.IS_K90) prefs.registerOnSharedPreferenceChangeListener(this);
+        prefs.registerOnSharedPreferenceChangeListener(this);
     }
 
     void refresh() {
@@ -56,26 +61,37 @@ final class CameraDock implements DisplayManager.DisplayListener, SharedPreferen
             WindowMetrics metrics = windows.getCurrentWindowMetrics();
             Rect screen = metrics.getBounds();
             int w = screen.width(), h = screen.height();
-            DisplayCutout cutout = display.getCutout();
-            if (cutout == null) cutout = metrics.getWindowInsets().getDisplayCutout();
-            List<Rect> holes = cutout == null ? java.util.Collections.emptyList() : cutout.getBoundingRects();
-            CutoutLayout.Box hole;
-            if (holes.size() == 1) {
-                Rect r = lensBounds(cutout, holes.get(0));
-                hole = new CutoutLayout.Box(r.left, r.top, r.right, r.bottom);
-            } else if (holes.isEmpty() && OverlayMonitorService.IS_K90) {
-                hole = CutoutLayout.estimateK90(w, h, display.getRotation());
-            } else {
-                return;
+            float density = capsule.getResources().getDisplayMetrics().density;
+            DisplayCutout physical = null;
+            try { physical = display.getCutout(); } catch (RuntimeException ignored) { }
+            layout = fromCutout(w, h, density, physical);
+            if (layout == null) {
+                layout = fromCutout(w, h, density, metrics.getWindowInsets().getDisplayCutout());
             }
-            layout = CutoutLayout.fit(w, h, capsule.getResources().getDisplayMetrics().density, hole);
-            if (layout != null && OverlayMonitorService.IS_K90) {
+            if (layout == null && OverlayMonitorService.CENTER_CAMERA) {
+                int status = metrics.getWindowInsets().getInsetsIgnoringVisibility(WindowInsets.Type.statusBars()).top;
+                CutoutLayout.Box estimate = CutoutLayout.estimate(OverlayMonitorService.DEVICE, w, h,
+                        display.getRotation(), status);
+                layout = CutoutLayout.fit(w, h, density, estimate);
+            }
+            if (layout != null && OverlayMonitorService.CENTER_CAMERA) {
                 int height = capsule.painter.digitHeight(layout.frame, capsule.textSize());
-                layout = layout.alignedK90(w, h, height, prefs.getInt(KEY_TRIM, 0));
+                layout = layout.aligned(OverlayMonitorService.DEVICE, w, h, height, prefs.getInt(trimKey(), 0));
             }
+            if (layout != null && prefs.getBoolean(KEY_LEFT_ONLY, false)) layout = layout.leftOnly(w);
         } catch (RuntimeException ignored) {
             // Some ROMs briefly invalidate metrics during rotation. Keep the free overlay usable.
         }
+    }
+
+    static CutoutLayout fromCutout(int w, int h, float density, DisplayCutout cutout) {
+        if (cutout == null) return null;
+        List<Rect> holes = cutout.getBoundingRects();
+        if (holes.size() != 1) return null;
+        Rect safe = holes.get(0);
+        Rect lens = safe;
+        try { lens = lensBounds(cutout, safe); } catch (RuntimeException ignored) { }
+        return CutoutLayout.fit(w, h, density, new CutoutLayout.Box(lens.left, lens.top, lens.right, lens.bottom));
     }
 
     private static Rect lensBounds(DisplayCutout cutout, Rect safe) {
@@ -95,7 +111,7 @@ final class CameraDock implements DisplayManager.DisplayListener, SharedPreferen
     }
 
     @Override public void onSharedPreferenceChanged(SharedPreferences preferences, String key) {
-        if (!closed && KEY_TRIM.equals(key)) {
+        if (!closed && (trimKey().equals(key) || KEY_LEFT_ONLY.equals(key))) {
             refresh();
             changed.run();
         }
@@ -114,7 +130,7 @@ final class CameraDock implements DisplayManager.DisplayListener, SharedPreferen
 
     boolean show(CutoutLayout.Readout data) {
         // During rotation the display and window context may update in different frames.
-        if (layout == null && !closed && OverlayMonitorService.IS_K90) refresh();
+        if (layout == null && !closed && OverlayMonitorService.CENTER_CAMERA) refresh();
         if (layout == null || closed) return false;
         capsule.place(windows, layout.forReadout(data), data);
         return true;
@@ -132,7 +148,7 @@ final class CameraDock implements DisplayManager.DisplayListener, SharedPreferen
 
     void close() {
         closed = true;
-        if (OverlayMonitorService.IS_K90) prefs.unregisterOnSharedPreferenceChangeListener(this);
+        prefs.unregisterOnSharedPreferenceChangeListener(this);
         displays.unregisterDisplayListener(this);
         capsule.remove(windows);
     }

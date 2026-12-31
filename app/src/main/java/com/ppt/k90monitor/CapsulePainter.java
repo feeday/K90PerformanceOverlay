@@ -8,13 +8,14 @@ import android.graphics.Shader;
 import android.graphics.Typeface;
 
 import com.ppt.k90monitor.CutoutLayout.Box;
-import com.ppt.k90monitor.CutoutLayout.Field;
 import com.ppt.k90monitor.CutoutLayout.Readout;
 
 /** The two arcs and the network arrows share a palette. No per-frame animation. */
 final class CapsulePainter {
-    private static final int MINT = 0xFF68E6C3;
-    private static final int SKY = 0xFF80BEFF;
+    static final int AMBER = 0xFFFFC477;
+    static final int LILAC = 0xFFC6B4FF;
+    static final int MINT = 0xFF68E6C3;
+    static final int SKY = 0xFF80BEFF;
     private final Paint shape = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint number = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint focus = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -56,24 +57,19 @@ final class CapsulePainter {
         drawBody(canvas, layout);
         boolean portrait = layout.left != null && layout.right != null;
         float em = numberSize(box, textSize);
-        number.setTextSize(em);
+        float cy = layout.lensY;
         if (portrait) {
-            if (data.hasLeft()) drawLeft(canvas, data, layout.left.left, layout.left.width(), layout.lensY, em, false);
-            if (data.hasRight()) drawRight(canvas, data, layout.right.left, layout.right.width(), layout.lensY, em);
+            if (data.hasLeft()) drawSensors(canvas, data, layout.left.left, layout.left.width(), cy, em);
+            if (data.hasRight()) drawPowerAndNet(canvas, data, layout.right.left, layout.right.width(), cy, em);
         } else {
             Box area = layout.left != null ? layout.left : layout.right;
             boolean both = data.hasLeft() && data.hasRight();
-            float gap = both ? area.width() * .04f : 0;
-            float split = both ? area.width() * .34f : data.hasLeft() ? area.width() : 0;
-            if (data.hasLeft()) drawLeft(canvas, data, area.left, split, layout.lensY, em, both);
-            if (data.hasRight()) drawRight(canvas, data, area.left + split + gap, area.width() - split - gap, layout.lensY, em);
+            float gap = both ? area.width() * .055f : 0;
+            float width = both ? (area.width() - gap) / 2 : area.width();
+            if (data.hasLeft()) drawSensors(canvas, data, area.left, width, cy, em);
+            if (data.hasRight()) drawPowerAndNet(canvas, data, area.right - width, width, cy, em);
         }
         canvas.restore();
-    }
-
-    private void drawLeft(Canvas c, Readout data, float left, float width, float cy, float em, boolean narrow) {
-        if (data.averageOnLeft()) drawRight(c, data.average, new Field[0], left, width, cy, em);
-        else drawFrequency(c, data.frequency, left, width, cy, em, narrow);
     }
 
     private void drawBody(Canvas c, CutoutLayout layout) {
@@ -108,87 +104,68 @@ final class CapsulePainter {
         c.drawArc(x - r, y - r, x + r, y + r, -79, 158, false, shape);
     }
 
-    private void drawFrequency(Canvas c, String ghz, float left, float width,
-                               float cy, float em, boolean narrow) {
-        float cx = left + width / 2;
-        if (ghz.isEmpty()) {
-            centered(c, "—", cx, cy, number);
-            return;
+    private void drawSensors(Canvas c, Readout data, float x, float width, float cy, float em) {
+        boolean both = data.frequency != null && data.temperature != null;
+        float dy = both ? .61f * em : 0;
+        float size = both ? em : em * 1.22f;
+        if (data.frequency != null)
+            metric(c, "CPU", data.frequency, "GHz", MINT, x, width, cy - dy, size);
+        if (data.temperature != null)
+            metric(c, data.tempLabel, data.temperature, "°C", AMBER, x, width, cy + dy, size);
+    }
+
+    private void drawPowerAndNet(Canvas c, Readout data, float x, float width, float cy, float em) {
+        boolean net = data.down != null || data.up != null;
+        float dy = net && data.power != null ? .61f * em : 0;
+        if (data.power != null)
+            metric(c, "PWR", data.power, "W", LILAC, x, width, cy - dy, net ? em : em * 1.22f);
+        if (!net) return;
+        boolean both = data.down != null && data.up != null;
+        boolean showLabel = !both || width >= em * 4.65f;
+        float rateSize = Math.min(em * .95f, width / (both ? showLabel ? 6.65f : 5.3f : 4.5f));
+        caption.setColor(SKY);
+        caption.setTextSize(.68f * rateSize);
+        float prefix = caption.measureText("NET") + .24f * rateSize;
+        // Keep both speeds legible even in the single-wing landscape layout.
+        if (showLabel) {
+            c.drawText("NET", x, baseline(caption, cy + dy), caption);
+            x += prefix;
+            width -= prefix;
         }
-        float size = em * (narrow ? 1.23f : 1.80f);
+        float slot = both ? width * .49f : width;
+        if (data.down != null) rate(c, data.down, true, x, slot, cy + dy, rateSize);
+        if (data.up != null) rate(c, data.up, false, x + width - slot, slot, cy + dy, rateSize);
+    }
+
+    // Stable label and unit columns. Only the digits contract for long readings.
+    private void metric(Canvas c, String name, String value, String suffix, int color,
+                        float x, float width, float y, float em) {
+        float size = Math.min(em, width / 4.95f);
+        caption.setColor(color);
+        caption.setTextSize(.66f * size);
         focus.setTextSize(size);
-        caption.setTextSize(size * (narrow ? .46f : .38f));
-        // Size the block using the whole 0.00–9.99 range, never the current clock.
-        float digits = focus.measureText("8.88");
-        float label = Math.max(caption.measureText("CPU"), caption.measureText("GHz"));
-        float gap = size * .105f;
-        float block = narrow ? Math.max(digits, caption.measureText("CPU GHz")) : digits + gap + label;
-        float scale = Math.min(1, width / block);
-        c.save();
-        c.translate(cx, cy);
-        c.scale(scale, scale);
-        if (narrow) {
-            fitted(c, ghz, 0, baseline(focus, -.32f * size), digits, focus);
-            caption.setColor(MINT);
-            centered(c, "CPU GHz", 0, .53f * size, caption);
-        } else {
-            fitted(c, ghz, -(gap + label) / 2, baseline(focus, 0), digits, focus);
-            float x = (digits + gap) / 2;
-            caption.setColor(MINT);
-            centered(c, "CPU", x, -.22f * size, caption);
-            caption.setColor(0xFFB9C6D3);
-            centered(c, "GHz", x, .22f * size, caption);
+        unit.setTextSize(.67f * size);
+        float end = x + width;
+        c.drawText(name, x, baseline(caption, y), caption);
+        x += caption.measureText(name) + .18f * size;
+        if (!"—".equals(value)) {
+            end -= unit.measureText(suffix);
+            c.drawText(suffix, end, baseline(unit, y), unit);
+            end -= .08f * size;
         }
-        c.restore();
+        float digits = Math.min(end - x, focus.measureText(value));
+        fitted(c, value, end - digits / 2, baseline(focus, y), digits, focus);
     }
 
-    private void drawRight(Canvas c, Readout data, float left, float width, float cy, float em) {
-        drawRight(c, data.averageOnLeft() ? null : data.average, data.rates, left, width, cy, em);
-    }
-
-    // Mirror the CPU block: one large temperature with a fixed column of two rates.
-    // Measure stable slots so switching from 0B to 1023K cannot shift the temperature.
-    private void drawRight(Canvas c, String average, Field[] rates, float left, float width, float cy, float em) {
-        focus.setTextSize(1.80f * em);
-        float small = em * (average == null ? 1f : .78f);
-        number.setTextSize(small);
-        unit.setTextSize(.78f * small);
-        float tempWidth = average == null ? 0 : focus.measureText("88°");
-        float gap = tempWidth > 0 && rates.length != 0 ? .16f * em : 0;
-        float arrowSpace = .65f * small;
-        float digits = number.measureText("888");
-        float unitSpace = unit.measureText("M") + .06f * small;
-        float stack = rates.length == 0 ? 0 : arrowSpace + digits + unitSpace;
-        float span = tempWidth + gap + stack;
-        if (span <= 0) return;
-        float scale = Math.min(1, width / span);
-        c.save();
-        c.translate(left + width / 2, cy);
-        c.scale(scale, scale);
-        float x = -span / 2;
-        if (average != null) {
-            fitted(c, average, x + tempWidth / 2, baseline(focus, 0), tempWidth, focus);
-            x += tempWidth + gap;
-        }
-        for (int i = 0; i < rates.length; i++) {
-            Field field = rates[i];
-            float dy = rates.length == 1 ? 0 : (i == 0 ? -.56f : .56f) * small;
-            arrow(c, x, dy, small, field.down);
-            float y = baseline(number, dy);
-            float dw = Math.min(digits, number.measureText(field.value));
-            float start = x + arrowSpace + (digits - dw) / 2;
-            fitted(c, field.value, start + dw / 2, y, dw, number);
-            c.drawText(field.unit, start + dw + .04f * small, y, unit);
-        }
-        c.restore();
+    private void rate(Canvas c, String rate, boolean down, float x, float width, float y, float size) {
+        arrow(c, x, y, size, down);
+        float start = x + .62f * size;
+        number.setTextSize(size);
+        fitted(c, rate, (start + x + width) / 2, baseline(number, y), x + width - start, number);
     }
 
     private float baseline(Paint paint, float center) {
         return center - (paint.ascent() + paint.descent()) / 2;
-    }
-
-    private void centered(Canvas c, String text, float x, float y, Paint paint) {
-        c.drawText(text, x - paint.measureText(text) / 2, baseline(paint, y), paint);
     }
 
     // Only long values contract horizontally. Both rows retain the same digit height.

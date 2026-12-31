@@ -67,25 +67,39 @@ public class OverlayLayoutTest {
         assertEquals("0.00 W", PanelView.watts(s));
     }
 
-    @Test public void averageUsesSelectedComponentsOnceAndExcludesCooler() {
-        MetricReader.Snapshot s = new MetricReader.Snapshot();
-        s.batteryTempC = 32;
-        CpuDiagnostics.Reading hw = new CpuDiagnostics.Reading();
-        hw.zones.add(new CpuDiagnostics.Zone("", "cpu0", "27000", "APP"));
-        hw.zones.add(new CpuDiagnostics.Zone("", "cpu7", "37000", "APP"));
-        hw.zones.add(new CpuDiagnostics.Zone("", "GPU", "35000", "APP"));
-        hw.zones.add(new CpuDiagnostics.Zone("", "dram", "40000", "APP"));
-        hw.zones.add(new CpuDiagnostics.Zone("", "ddr-limit", "98000", "APP"));
-        s.addHardware(hw);
-        NetworkDisplayReader.State n = new NetworkDisplayReader.State();
-        n.upBytesPerSec = 0;
-        EnumSet<DisplayItem> items = defaults(MODE_TEMP);
-        assertEquals("36°", readout(s, n, -15, items).average);
-        items.remove(DDR);
-        assertEquals("35°", readout(s, n, -15, items).average);
-        assertEquals("40°", readout(s, n, -15, EnumSet.of(DDR)).average);
-        assertEquals("↑0B", readout(s, n, -15, EnumSet.of(UP)).text());
-        assertEquals("—", readout(new MetricReader.Snapshot(), n, -15, items).average);
+    @Test public void androidCutoutKeepsTheRealLensCenterAndRejectsUnusableBounds() {
+        android.graphics.Rect inset = new android.graphics.Rect(0, 90, 0, 0);
+        android.view.DisplayCutout cutout = new android.view.DisplayCutout(inset,
+                java.util.Collections.singletonList(new android.graphics.Rect(440, 0, 502, 90)));
+        CutoutLayout layout = CameraDock.fromCutout(943, 2048, 2.4f, cutout);
+        assertNotNull(layout);
+        assertEquals(471, layout.lensX);
+        assertEquals(59, layout.lensY);
+        assertNull(CameraDock.fromCutout(943, 2048, 2.4f, null));
+        assertNull(CameraDock.fromCutout(943, 2048, 2.4f, new android.view.DisplayCutout(inset,
+                java.util.Collections.singletonList(new android.graphics.Rect(270, 0, 673, 90)))));
+    }
+
+    @Test public void legacyChoicesSelectOneSensorAndResetRestoresPower() {
+        DisplayItem.save(prefs, MODE_TEMP, EnumSet.of(CLOCK, CPU_TEMP, GPU_TEMP, BAT_TEMP, DDR, UP));
+        assertEquals(EnumSet.of(CLOCK, CPU_TEMP, UP), DisplayItem.read(prefs, MODE_TEMP));
+        Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+        DisplayOptions options = new DisplayOptions(activity, prefs, MODE_TEMP);
+        options.show();
+        AlertDialog dialog = ReflectionHelpers.getField(options, "dialog");
+        android.widget.RadioGroup sources = ReflectionHelpers.getField(options, "sources");
+        sources.findViewWithTag(BAT_TEMP).performClick();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+        shadowOf(Looper.getMainLooper()).idle();
+        assertEquals(EnumSet.of(CLOCK, BAT_TEMP, UP), DisplayItem.read(prefs, MODE_TEMP));
+        options = new DisplayOptions(activity, prefs, MODE_TEMP);
+        options.show();
+        dialog = ReflectionHelpers.getField(options, "dialog");
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).performClick();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+        shadowOf(Looper.getMainLooper()).idle();
+        assertEquals(EnumSet.of(CLOCK, CPU_TEMP, POWER, DOWN, UP, COOLER), DisplayItem.read(prefs, MODE_TEMP));
+        activity.finish();
     }
 
     @Test public void smallExpandedWindowUsesOneRowWithAnInPlaceAction() {

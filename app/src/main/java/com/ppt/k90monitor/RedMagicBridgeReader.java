@@ -104,19 +104,19 @@ public final class RedMagicBridgeReader {
 
     public String shellStartCommand() {
         ensureBridgeScript();
-        String base = "/sdcard/Android/data/com.ppt.k90monitor/files/";
+        String base = "/sdcard/Android/data/" + context.getPackageName() + "/files/";
         return "pkill -f '[r]edmagic_bridge.sh' 2>/dev/null || true; " +
                 "sleep 1; rm -f " + base + METRICS_FILE + " " + base + "redmagic_metrics.tmp " + base + PID_FILE + "; " +
                 "nohup sh " + base + SCRIPT_FILE + " >" + base + "redmagic_bridge.log 2>&1 &";
     }
 
     public String shellStopCommand() {
-        String base = "/sdcard/Android/data/com.ppt.k90monitor/files/";
+        String base = "/sdcard/Android/data/" + context.getPackageName() + "/files/";
         return "pkill -f '[r]edmagic_bridge.sh' 2>/dev/null || true; rm -f " + base + PID_FILE;
     }
 
     public String metricsPathForShell() {
-        return "/sdcard/Android/data/com.ppt.k90monitor/files/" + METRICS_FILE;
+        return "/sdcard/Android/data/" + context.getPackageName() + "/files/" + METRICS_FILE;
     }
 
     public static String formatPower(float w) {
@@ -127,7 +127,7 @@ public final class RedMagicBridgeReader {
 
     private String scriptText() {
         return "#!/system/bin/sh\n" +
-                "BASE=/sdcard/Android/data/com.ppt.k90monitor/files\n" +
+                "BASE=/sdcard/Android/data/" + context.getPackageName() + "/files\n" +
                 "OUT=$BASE/redmagic_metrics.txt\n" +
                 "TMP=$BASE/redmagic_metrics.tmp\n" +
                 "PIDFILE=$BASE/redmagic_bridge.pid\n" +

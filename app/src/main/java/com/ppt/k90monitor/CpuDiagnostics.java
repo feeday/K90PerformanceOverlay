@@ -31,7 +31,8 @@ final class CpuDiagnostics {
     }
     static boolean cpuZone(String s) {
         String t=s.toLowerCase(Locale.ROOT);
-        return t.contains("cpu") && !t.contains("cooling") && !t.contains("limit");
+        // cpullc-* is the last-level cache, not a CPU core sensor.
+        return t.contains("cpu") && !t.contains("llc") && !t.contains("cache") && !nonTemperatureZone(t);
     }
     static final class Core {
         final int id; String online="?", source="", access="", governor="", policy="";
@@ -40,8 +41,12 @@ final class CpuDiagnostics {
     }
     static boolean nonTemperatureZone(String type) {
         String t=type.toLowerCase(Locale.ROOT);
+        // Some kernels export protection setpoints as zones, e.g. cpu-hw-trip-0
+        // reports 95000 or 105000. Never reject a real sensor just for being hot.
         return t.isEmpty() || t.contains("vbat") || t.contains("ibat") ||
                t.contains("bcl") || t.equals("socd") || t.contains("cooling") ||
+               t.contains("trip") || t.contains("thresh") || t.contains("shutdown") ||
+               t.contains("critical") || t.contains("hotplug") || t.contains("throttl") ||
                t.contains("limit") || t.contains("voltage") || t.contains("current");
     }
     static final class Zone {
@@ -51,11 +56,17 @@ final class CpuDiagnostics {
     static final class Reading {
         final List<Core> cores=new ArrayList<>();
         final List<Zone> zones=new ArrayList<>();
-        String rootState="未请求"; long sampledAt=SystemClock.elapsedRealtime();
+        String rootState="未请求";
         int readable(){int n=0;for(Core c:cores)if(c.cur>0)n++;return n;}
         long peak(){long n=NA;for(Core c:cores)n=Math.max(n,c.cur);return n;}
         long mean(){long n=0;int k=0;for(Core c:cores){if("0".equals(c.online))continue;if(c.cur<=0)return NA;n+=c.cur;k++;}return k==0?NA:n/k;}
-        Zone hottestCpu(){Zone best=null;for(Zone z:zones)if(cpuZone(z.type)&&Float.isFinite(z.temp)&&(best==null||z.temp>best.temp))best=z;return best;}
+        Zone hottestCpu() {
+            Zone best = null;
+            for (Zone z : zones) {
+                if (Float.isFinite(z.temp) && cpuZone(z.type) && (best == null || z.temp > best.temp)) best = z;
+            }
+            return best;
+        }
     }
     static final class RootData {
         final Map<String,String> values=new HashMap<>();
@@ -162,7 +173,7 @@ final class CpuDiagnostics {
                 String t=value(p+"/type",root);
                 if(panel){
                     String name=t.toLowerCase(Locale.ROOT);
-                    if(!cpuZone(name)&&!name.contains("gpu")&&!name.contains("ddr")&&!name.contains("dram"))continue;
+                    if (!cpuZone(name) && !name.contains("gpu") && !name.contains("ddr") && !name.contains("dram")) continue;
                 }
                 String raw=read(p+"/temp");
                 String access="APP";
