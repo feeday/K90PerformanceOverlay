@@ -32,7 +32,7 @@ public class ThermalReadoutTest {
         assertEquals("95000", hw.zones.get(0).raw);
         assertTrue(Float.isNaN(hw.zones.get(0).temp));
         MetricReader.Snapshot s = new MetricReader.Snapshot();
-        s.addHardware(hw);
+        s.addHardware(hw, CpuTemperature.HOT);
         assertEquals(22.4f, s.cpuTempC, .01f);
         assertEquals(20.8f, s.gpuTempC, .01f);
         assertEquals(21.2f, s.ddrC, .01f);
@@ -45,17 +45,85 @@ public class ThermalReadoutTest {
         hw.zones.add(zone("cpu-hw-trip-0", 105000));
         hw.zones.add(zone("cpu0", 85)); // Nonstandard units.
         hw.zones.add(zone("GPU", 42000));
-        s.addHardware(hw);
+        s.addHardware(hw, CpuTemperature.HOT);
         assertNull(hw.hottestCpu());
         assertTrue(Float.isNaN(s.cpuTempC));
         assertEquals("—", readout(s, new NetworkDisplayReader.State(), 12, defaults(MODE_TEMP)).temperature);
         hw.zones.add(zone("cpu7", 95000));
-        s.addHardware(hw);
+        s.addHardware(hw, CpuTemperature.HOT);
         assertEquals(95, s.cpuTempC, 0);
         hw.zones.add(zone("cpu-0-4-1", 105000));
-        s.addHardware(hw);
+        s.addHardware(hw, CpuTemperature.HOT);
         assertEquals(105, s.cpuTempC, 0);
         assertEquals(105, hw.hottestCpu().temp, 0);
+    }
+
+    private static CpuDiagnostics.Zone probe(int id, String name, int milliC) {
+        return new CpuDiagnostics.Zone("/sys/class/thermal/thermal_zone" + id, name,
+                Integer.toString(milliC), "APP");
+    }
+
+    @Test public void k100UsesAnActualMiddleProbeWhilePreservingHotspotAndCompactValue() {
+        assertEquals(CpuTemperature.MIDDLE, CpuTemperature.defaultMode(CutoutLayout.Device.K100_PRO_MAX));
+        assertEquals(CpuTemperature.HOT, CpuTemperature.defaultMode(CutoutLayout.Device.K90));
+        CpuDiagnostics.Reading hw = new CpuDiagnostics.Reading();
+        hw.zones.add(probe(6, "cpu-0-0-1", 41000));
+        hw.zones.add(probe(8, "cpu-0-1-1", 37000));
+        hw.zones.add(probe(7, "cpu-0-1-0", 38000));
+        hw.zones.add(probe(5, "cpu-0-0-0", 39500));
+        hw.zones.add(probe(2, "cpullc-0-0", 55000));
+        hw.zones.add(probe(70, "cpu-hw-trip-0", 95000));
+        hw.zones.add(probe(77, "cpu-freq", 105000));
+        hw.zones.add(probe(42, "gpu", 51000));
+        hw.zones.add(probe(43, "ddr", 57000));
+        MetricReader.Snapshot s = new MetricReader.Snapshot();
+        s.addHardware(hw, CpuTemperature.MIDDLE);
+        assertEquals(39.5f, s.cpuTempC, 0);
+        assertEquals(4, s.cpuSensors.sensors.size());
+        assertSame(hw.zones.get(3), s.cpuSensors.selected);
+        assertEquals("TZ5", CpuTemperature.id(s.cpuSensors.selected));
+        assertEquals(41f, s.cpuSensors.hot.temp, 0);
+        assertEquals("39.5", readout(s, new NetworkDisplayReader.State(), -12, defaults(MODE_TEMP)).temperature);
+        hw.zones.add(probe(10, "cpu-0-2-1", 105000));
+        s.addHardware(hw, CpuTemperature.MIDDLE);
+        assertEquals(39.5f, s.cpuTempC, 0);
+        assertEquals(105f, hw.hottestCpu().temp, 0);
+        s.addHardware(hw, CpuTemperature.HOT);
+        assertEquals(105f, s.cpuTempC, 0);
+    }
+
+    @Test public void fixedProbeSurvivesZoneRenumberingButDoesNotSwitchWhenMissing() {
+        CpuDiagnostics.Reading hw = new CpuDiagnostics.Reading();
+        hw.zones.add(probe(5, "cpu-0-0-0", 33500));
+        hw.zones.add(probe(6, "cpu-0-0-1", 39700));
+        MetricReader.Snapshot s = new MetricReader.Snapshot();
+        s.addHardware(hw, "cpu-0-0-0");
+        assertEquals(33.5f, s.cpuTempC, 0);
+        hw.zones.set(0, probe(70, "CPU-0-0-0", 41500));
+        s.addHardware(hw, "cpu-0-0-0");
+        assertEquals("TZ70", CpuTemperature.id(s.cpuSensors.selected));
+        assertEquals(41.5f, s.cpuTempC, 0);
+        hw.zones.set(0, probe(70, "cpu-0-0-0", 0));
+        s.addHardware(hw, "cpu-0-0-0");
+        assertTrue(Float.isNaN(s.cpuTempC));
+        assertEquals(39.7f, s.cpuSensors.hot.temp, .01);
+        hw.zones.clear();
+        hw.zones.add(probe(5, "cpu-hw-trip-0", 95000));
+        s.addHardware(hw, "cpu-0-0-0");
+        assertTrue(Float.isNaN(s.cpuTempC));
+        assertNull(s.cpuSensors.hot);
+    }
+
+    @Test public void duplicateNamesNeedZoneIdentityAndUnknownNamesNeverEnterTheMiddle() {
+        CpuDiagnostics.Reading hw = new CpuDiagnostics.Reading();
+        hw.zones.add(probe(13, "cpu-therm", 34000));
+        hw.zones.add(probe(14, "cpu-therm", 54000));
+        CpuTemperature scan = new CpuTemperature(hw, CpuTemperature.MIDDLE);
+        assertNull(scan.selected);
+        assertNull(scan.resolve("cpu-therm"));
+        assertEquals("cpu-therm@TZ13", scan.key(hw.zones.get(0)));
+        assertEquals(34f, scan.resolve("cpu-therm@TZ13").temp, 0);
+        assertEquals(54f, scan.resolve(CpuTemperature.HOT).temp, 0);
     }
 
     @Test public void compactUsesOneTemperatureAndSignedBatteryWatts() {

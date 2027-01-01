@@ -202,7 +202,9 @@ final class PanelView extends View {
         this.access = access;
         this.mini = mini;
         items = visible;
-        layout = new PanelLayout(items, mini, frame.cores.size(), cooler != null);
+        CpuTemperature source = frame.metrics.cpuSensors;
+        layout = new PanelLayout(items, mini, frame.cores.size(), cooler != null,
+                source != null && !CpuTemperature.HOT.equals(source.mode));
         if (!layout.cores) {
             tableGesture = false;
             resetTap();
@@ -228,6 +230,11 @@ final class PanelView extends View {
             out.append("  ").append(dial).append(' ').append(percent(load(dial, s))).append(' ').append(caption(dial, s));
         for (DisplayItem item : layout.summary)
             out.append("  ").append(item.label).append(' ').append(stat(item, s));
+        if (layout.cpuComparison) {
+            out.append("  HOT ").append(CpuTemperature.degrees(s.cpuSensors.hot))
+                    .append("  SRC ").append(CpuTemperature.id(s.cpuSensors.selected));
+            if (s.cpuSensors.selected != null) out.append(' ').append(s.cpuSensors.selected.type);
+        }
         if (layout.cores) {
             if (processMode) out.append(applications ? "  应用" : "  全部进程")
                     .append("，上下滑动查看 CPU 占用，双击一行确认关闭，点表头切换");
@@ -374,6 +381,14 @@ final class PanelView extends View {
             label(c, title, x, x + 24, y, 9.2f, color(item), true);
             label(c, stat(item, s), x + 25, end, y, item == MEMORY ? 10.5f : 11.3f, INK, item != MEMORY);
             index++;
+        }
+        if (layout.cpuComparison) {
+            float mid = (left + right) / 2;
+            float y = layout.detailTop + 12 + ((index + 1) / 2) * 17;
+            label(c, "HOT", left, left + 24, y, 9.2f, GOLD, true);
+            label(c, CpuTemperature.degrees(s.cpuSensors.hot), left + 25, mid - 1, y, 11.3f, INK, true);
+            label(c, "SRC", mid + 1, mid + 25, y, 9.2f, MINT, true);
+            label(c, CpuTemperature.id(s.cpuSensors.selected), mid + 26, right, y, 10.5f, INK, false);
         }
         if (layout.cores) {
             if (processMode) processRows(c, left); else cpuRows(c, left);

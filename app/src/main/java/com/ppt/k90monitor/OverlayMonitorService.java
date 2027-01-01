@@ -51,6 +51,14 @@ public class OverlayMonitorService extends Service {
     static final String KEY_ROOT = "dashboard_su";
     static final String KEY_ZOOM = "dashboard_zoom";
 
+    // Accessed only by the main thread. The picker can inspect the exact scan
+    // shown in the overlay, including any already-authorized Root readings.
+    static CpuTemperature lastTemperatures;
+
+    static String temperatureMode(SharedPreferences prefs) {
+        return prefs.getString(CpuTemperature.KEY, CpuTemperature.defaultMode(DEVICE));
+    }
+
     static String modeName(String mode) {
         return MODE_PANEL.equals(mode) ? "融合仪表" : MODE_TEMP.equals(mode) ? "温度模式" : "全部模式";
     }
@@ -115,7 +123,9 @@ public class OverlayMonitorService extends Service {
             }
         }
         if (KEY_MODE.equals(key) && !MODE_PANEL.equals(displayMode(settings)) && chat != null) chat.reset();
+        if (CpuTemperature.KEY.equals(key)) revision++;
         if (KEY_ROOT.equals(key) || KEY_MODE.equals(key)) {
+            lastTemperatures = null;
             revision++;
             configurePanelRoot();
         }
@@ -211,6 +221,7 @@ public class OverlayMonitorService extends Service {
                             handler.post(tick);
                             return;
                         }
+                        lastTemperatures = s.cpuSensors;
                         if (frame == null) updateMetrics(s, r, n);
                         else showPanel(frame, access, r, n);
                         handler.postDelayed(tick, 1000);
@@ -794,6 +805,7 @@ public class OverlayMonitorService extends Service {
 
     @Override public void onDestroy() {
         destroyed = true;
+        lastTemperatures = null;
         prefs.unregisterOnSharedPreferenceChangeListener(modeListener);
         VoiceStore.prefs(this).unregisterOnSharedPreferenceChangeListener(voiceListener);
         if (chat != null) {

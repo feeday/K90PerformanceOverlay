@@ -47,6 +47,7 @@ final class CpuDiagnostics {
                t.contains("bcl") || t.equals("socd") || t.contains("cooling") ||
                t.contains("trip") || t.contains("thresh") || t.contains("shutdown") ||
                t.contains("critical") || t.contains("hotplug") || t.contains("throttl") ||
+               t.contains("freq") || t.contains("capacity") || t.contains("budget") ||
                t.contains("limit") || t.contains("voltage") || t.contains("current");
     }
     static final class Zone {
@@ -122,13 +123,7 @@ final class CpuDiagnostics {
             for(int id:members){ids.add(id);policies.put(id,p);}
         }
     }
-    Reading sample(boolean detail,RootData root) {
-        return sample(detail,false,root);
-    }
-    Reading samplePanel(RootData root) {
-        return sample(false,true,root);
-    }
-    private synchronized Reading sample(boolean detail,boolean panel,RootData root) {
+    synchronized Reading sample(boolean detail, RootData root) {
         if(root!=null&&SystemClock.elapsedRealtime()-root.at>3500)root=null;
         topology(root);
         Reading r=new Reading(); if(root!=null)r.rootState=root.state;
@@ -167,21 +162,31 @@ final class CpuDiagnostics {
             }
             r.cores.add(c);
         }
-        if(detail||panel){
-            Set<String> zones=new TreeSet<>(Comparator.comparingInt(p->Integer.parseInt(p.substring(p.lastIndexOf("thermal_zone")+12))));collect(zones,TH,ZONE,root);
-            for(String p:zones){
-                String t=value(p+"/type",root);
-                if(panel){
-                    String name=t.toLowerCase(Locale.ROOT);
-                    if (!cpuZone(name) && !name.contains("gpu") && !name.contains("ddr") && !name.contains("dram")) continue;
-                }
-                String raw=read(p+"/temp");
-                String access="APP";
-                if(raw.isEmpty()&&root!=null){raw=root.values.getOrDefault(p+"/temp","");access="ROOT(慢采样)";}
-                r.zones.add(new Zone(p,t,raw,raw.isEmpty()?"不可读":access));
-            }
-        }
+        if (detail) readZones(r, false, root);
         return r;
+    }
+
+    // The dashboard takes this scan after any slow CPU-load fallback. The stress
+    // test still reads the full thermal snapshot as part of its own safety loop.
+    static void readZones(Reading r, boolean panel, RootData root) {
+        if (root != null && SystemClock.elapsedRealtime() - root.at > 3500) root = null;
+        Set<String> zones = new TreeSet<>(Comparator.comparingInt(
+                p -> Integer.parseInt(p.substring(p.lastIndexOf("thermal_zone") + 12))));
+        collect(zones, TH, ZONE, root);
+        for (String p : zones) {
+            String type = value(p + "/type", root);
+            if (panel) {
+                String name = type.toLowerCase(Locale.ROOT);
+                if (!cpuZone(name) && !name.contains("gpu") && !name.contains("ddr") && !name.contains("dram")) continue;
+            }
+            String raw = read(p + "/temp");
+            String access = "APP";
+            if (raw.isEmpty() && root != null) {
+                raw = root.values.getOrDefault(p + "/temp", "");
+                access = "ROOT(慢采样)";
+            }
+            r.zones.add(new Zone(p, type, raw, raw.isEmpty() ? "不可读" : access));
+        }
     }
     // Only fixed, read-only commands. The stress test and dashboard have independent opt-ins.
     private static final String SCRIPT="id -u; "

@@ -46,6 +46,64 @@ public class OverlayLayoutTest {
         prefs.edit().clear().apply();
     }
 
+    private static CpuDiagnostics.Reading cpuScan() {
+        CpuDiagnostics.Reading hw = new CpuDiagnostics.Reading();
+        hw.zones.add(new CpuDiagnostics.Zone("thermal_zone5", "cpu-0-0-0", "37600", "APP"));
+        hw.zones.add(new CpuDiagnostics.Zone("thermal_zone6", "cpu-0-0-1", "39100", "APP"));
+        hw.zones.add(new CpuDiagnostics.Zone("thermal_zone7", "cpu-0-1-0", "40300", "APP"));
+        hw.zones.add(new CpuDiagnostics.Zone("thermal_zone70", "cpu-hw-trip-0", "95000", "APP"));
+        return hw;
+    }
+
+    @Test public void comparisonRowFollowsCpuVisibilityAndSharesTheDisplayedReading() {
+        MetricReader.Snapshot s = new MetricReader.Snapshot();
+        s.addHardware(cpuScan(), CpuTemperature.MIDDLE);
+        PanelReader.Frame frame = new PanelReader.Frame(s);
+        PanelView panel = new PanelView(app);
+        EnumSet<DisplayItem> items = defaults(MODE_PANEL);
+        NetworkDisplayReader.State net = new NetworkDisplayReader.State();
+        panel.update(frame, null, net, "APP", false, 100, 232, 1200, items);
+        String info = panel.getContentDescription().toString();
+        assertTrue(info.contains("CPU 温度 39.1°C"));
+        assertTrue(info.contains("HOT 40.3°C"));
+        assertTrue(info.contains("SRC TZ6 cpu-0-0-1"));
+        assertEquals(17, new PanelLayout(items, false, 8, false, true).coreTop
+                - new PanelLayout(items, false, 8, false).coreTop);
+        panel.update(frame, null, net, "APP", true, 100, 232, 1200, items);
+        assertFalse(panel.getContentDescription().toString().contains("HOT"));
+        items.remove(CPU_TEMP);
+        panel.update(frame, null, net, "APP", false, 100, 232, 1200, items);
+        assertFalse(panel.getContentDescription().toString().contains("SRC"));
+        s.addHardware(cpuScan(), CpuTemperature.HOT);
+        panel.update(frame, null, net, "APP", false, 100, 232, 1200, defaults(MODE_PANEL));
+        assertTrue(panel.getContentDescription().toString().contains("CPU 温度 40.3°C"));
+        assertFalse(panel.getContentDescription().toString().contains("HOT"));
+    }
+
+    @Test public void pickerOnlySavesAppliedProbeAndSkipsTripNodes() {
+        Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+        try {
+            for (int action : new int[]{AlertDialog.BUTTON_NEGATIVE, AlertDialog.BUTTON_POSITIVE}) {
+                CpuTemperatureDialog options = new CpuTemperatureDialog(activity, prefs, () -> {});
+                lastTemperatures = new CpuTemperature(cpuScan(), CpuTemperature.MIDDLE);
+                options.show();
+                AlertDialog dialog = ReflectionHelpers.getField(options, "dialog");
+                android.widget.RadioGroup choices = ReflectionHelpers.getField(options, "choices");
+                assertNull(choices.findViewWithTag("cpu-hw-trip-0"));
+                choices.findViewWithTag("cpu-0-0-0").performClick();
+                dialog.getButton(AlertDialog.BUTTON_NEUTRAL).performClick();
+                assertEquals(choices.findViewWithTag("cpu-0-0-0").getId(), choices.getCheckedRadioButtonId());
+                dialog.getButton(action).performClick();
+                shadowOf(Looper.getMainLooper()).idle();
+                if (action == AlertDialog.BUTTON_NEGATIVE) assertFalse(prefs.contains(CpuTemperature.KEY));
+                else assertEquals("cpu-0-0-0", temperatureMode(prefs));
+            }
+        } finally {
+            lastTemperatures = null;
+            activity.finish();
+        }
+    }
+
     @Test public void powerDirectionUsesBatteryStatusEvenOnInvertedMeters() {
         MetricReader.Snapshot s = new MetricReader.Snapshot();
         s.volts = 4;

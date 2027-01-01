@@ -44,9 +44,15 @@ public class MetricReader {
             s.cpuUsage = readCpuUsage();
             readMemory(s);
         }
-        s.addHardware(cpuDiagnostics.samplePanel(null));
         readBattery(s);
+        addHardware(s, cpuDiagnostics.sample(false, null), null);
         return s;
+    }
+
+    void addHardware(Snapshot s, CpuDiagnostics.Reading hw, CpuDiagnostics.RootData root) {
+        CpuDiagnostics.readZones(hw, true, root);
+        s.addHardware(hw, OverlayMonitorService.temperatureMode(
+                context.getSharedPreferences(OverlayMonitorService.PREFS, Context.MODE_PRIVATE)));
     }
 
     static PanelCounters.Flow batteryFlow(int status, int plugged) {
@@ -419,6 +425,7 @@ public class MetricReader {
         public float cpuUsage = Float.NaN;
         public float cpuFreqMHz = Float.NaN;
         public float cpuTempC = Float.NaN;
+        CpuTemperature cpuSensors;
         public float gpuUsage = Float.NaN;
         public float gpuFreqMHz = Float.NaN;
         public float gpuTempC = Float.NaN;
@@ -439,11 +446,12 @@ public class MetricReader {
         }
 
         // Keep exactly one reading per component, even with many CPU thermal zones.
-        void addHardware(CpuDiagnostics.Reading hw) {
+        void addHardware(CpuDiagnostics.Reading hw, String mode) {
             long peak = hw.peak();
             if (peak > 0) cpuFreqMHz = peak / 1000f;
-            CpuDiagnostics.Zone cpu = hw.hottestCpu();
-            cpuTempC = cpu == null ? Float.NaN : cpu.temp;
+            cpuSensors = new CpuTemperature(hw, mode);
+            cpuTempC = cpuSensors.selected == null ? Float.NaN : cpuSensors.selected.temp;
+            gpuTempC = ddrC = Float.NaN;
             for (CpuDiagnostics.Zone z : hw.zones) {
                 if (!Float.isFinite(z.temp)) continue;
                 String name = z.type.toLowerCase(Locale.ROOT);

@@ -58,8 +58,7 @@ final class PanelReader {
             privileged = new PanelCounters.Cpu();
         }
         readFps(frame, extra, now);
-        CpuDiagnostics.Reading hw = diagnostics.samplePanel(root);
-        s.addHardware(hw);
+        CpuDiagnostics.Reading hw = diagnostics.sample(false, root);
         for (CpuDiagnostics.Core core : hw.cores) frame.cores.put(core.id, core);
         sampleCpu(frame, hw.cores, extra, now, reader);
         for (String node : new String[]{PanelRoot.DMC, PanelRoot.MCCC}) {
@@ -70,6 +69,7 @@ final class PanelReader {
             }
         }
         sampleDisk(frame, extra, now);
+        reader.addHardware(s, hw, root);
         return frame;
     }
 

@@ -31,6 +31,8 @@ public class MainActivity extends Activity {
     private TextView ftpStatus;
     private LinearLayout panelOptions, dockOptions;
     private Button tempMode, fullMode, panelMode;
+    private Button cpuSource;
+    private CpuTemperatureDialog temperatureDialog;
     private EditText ftpPort;
     private EditText ftpUser;
     private EditText ftpPass;
@@ -116,6 +118,15 @@ public class MainActivity extends Activity {
         Button displayItems = makeButton("自定义显示项");
         displayItems.setOnClickListener(v -> new DisplayOptions(this, prefs, OverlayMonitorService.displayMode(prefs)).show());
         root.addView(displayItems, buttonLp());
+        cpuSource = makeButton("");
+        cpuSource.setTextSize(14);
+        cpuSource.setAllCaps(false);
+        updateTemperatureSource();
+        cpuSource.setOnClickListener(v -> {
+            temperatureDialog = new CpuTemperatureDialog(this, prefs, this::updateTemperatureSource);
+            temperatureDialog.show();
+        });
+        root.addView(cpuSource, buttonLp());
         panelOptions = panelOptions();
         root.addView(panelOptions, new LinearLayout.LayoutParams(-1, -2));
 
@@ -298,6 +309,15 @@ public class MainActivity extends Activity {
         });
         options.addView(size, new LinearLayout.LayoutParams(-1, -2));
         return options;
+    }
+
+    private void updateTemperatureSource() {
+        cpuSource.setText("CPU 温度来源 · " + CpuTemperature.label(OverlayMonitorService.temperatureMode(prefs)));
+    }
+
+    @Override protected void onDestroy() {
+        if (temperatureDialog != null) temperatureDialog.dismiss();
+        super.onDestroy();
     }
 
     private void showCameraTrim() {

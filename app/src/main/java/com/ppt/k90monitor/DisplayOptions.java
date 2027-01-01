@@ -55,6 +55,13 @@ final class DisplayOptions {
                 .setNeutralButton("恢复默认", null).create();
         notice = note("");
         if (MODE_PANEL.equals(mode)) {
+            if (!CpuTemperature.HOT.equals(OverlayMonitorService.temperatureMode(prefs))) {
+                CpuDiagnostics.Reading previewScan = new CpuDiagnostics.Reading();
+                previewScan.zones.add(new CpuDiagnostics.Zone("thermal_zone5", "cpu-0-0-0", "36500", "APP"));
+                previewScan.zones.add(new CpuDiagnostics.Zone("thermal_zone6", "cpu-0-0-1", "37000", "APP"));
+                previewScan.zones.add(new CpuDiagnostics.Zone("thermal_zone7", "cpu-0-1-0", "38100", "APP"));
+                example.cpuSensors = new CpuTemperature(previewScan, CpuTemperature.MIDDLE);
+            }
             TextView hint = note("示例数据 · 点按仪表切换简版和展开版");
             hint.setGravity(Gravity.CENTER);
             preview = new PanelPreview(activity);
@@ -62,7 +69,7 @@ final class DisplayOptions {
         } else if (MODE_TEMP.equals(mode)) {
             preview = new DockPreview(activity);
             body.addView(preview, new LinearLayout.LayoutParams(-1, dp(44)));
-            note("示例数据。TEMP 显示可读 CPU 核心中的最高温度，可切换为其他单项。PWR 为电池功率，充电为正，放电为负。");
+            note("示例数据。TEMP 使用首页选择的 CPU 温度来源，也可改选其他部件。PWR 为电池功率，充电为正，放电为负。");
         }
         for (DisplayItem item : DisplayItem.choices(mode)) {
             if (MODE_PANEL.equals(mode)) {
@@ -98,7 +105,7 @@ final class DisplayOptions {
         body.addView(sources, new LinearLayout.LayoutParams(-1, -2));
         for (DisplayItem item : temperatures()) {
             addSource(item, switch (item) {
-                case CPU_TEMP -> "TEMP   CPU 核心热点";
+                case CPU_TEMP -> "TEMP   CPU 温度";
                 case GPU_TEMP -> "GPU     图形处理器";
                 case BAT_TEMP -> "BAT      电池";
                 default -> "DDR     内存";

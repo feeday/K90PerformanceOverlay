@@ -10,8 +10,8 @@ android {
         applicationId = "com.ppt.k90monitor"
         minSdk = 26
         targetSdk = 36
-        versionCode = 33
-        versionName = "7.9"
+        versionCode = 34
+        versionName = "7.9.1"
         resValue("string", "monitor_name", "K90 性能悬浮监控")
     }
 
@@ -20,7 +20,11 @@ android {
     buildTypes {
         debug {
             // Optional separate install when an older debug build has a different signing key.
-            if (providers.gradleProperty("k100Preview").orNull == "true") {
+            val preview = providers.gradleProperty("k100Preview").orNull
+            if (preview == "thermal") {
+                applicationIdSuffix = ".k100.thermal"
+                resValue("string", "monitor_name", "K100 温度对照版")
+            } else if (preview == "true") {
                 applicationIdSuffix = ".k100"
                 resValue("string", "monitor_name", "K100 悬浮监控测试版")
             }
