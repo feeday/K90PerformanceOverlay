@@ -202,6 +202,16 @@ final class CameraDock implements DisplayManager.DisplayListener, SharedPreferen
             }
         }
 
+        @Override protected void onWindowVisibilityChanged(int visibility) {
+            super.onWindowVisibilityChanged(visibility);
+            if (visibility == VISIBLE && data != null) postInvalidateOnAnimation();
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            added = false;
+            super.onDetachedFromWindow();
+        }
+
         private float textSize() {
             return TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 10.5f,
                     getResources().getDisplayMetrics());

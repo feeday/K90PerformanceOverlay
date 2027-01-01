@@ -45,14 +45,19 @@ public class MetricReader {
             readMemory(s);
         }
         readBattery(s);
-        addHardware(s, cpuDiagnostics.sample(false, null), null);
+        s.setFrequency(cpuDiagnostics.sample(false, null));
         return s;
     }
 
-    void addHardware(Snapshot s, CpuDiagnostics.Reading hw, CpuDiagnostics.RootData root) {
-        CpuDiagnostics.readZones(hw, true, root);
+    // Keep all thermal zones in one snapshot, independent of frequency, battery
+    // service calls and slow load fallbacks such as top.
+    Snapshot readTemperatures(PanelRoot.Sample extra) {
+        Snapshot s = new Snapshot();
+        CpuDiagnostics.Reading hw = new CpuDiagnostics.Reading();
+        CpuDiagnostics.readZones(hw, true, PanelReader.rootData(extra));
         s.addHardware(hw, OverlayMonitorService.temperatureMode(
                 context.getSharedPreferences(OverlayMonitorService.PREFS, Context.MODE_PRIVATE)));
+        return s;
     }
 
     static PanelCounters.Flow batteryFlow(int status, int plugged) {
@@ -64,8 +69,7 @@ public class MetricReader {
         return PanelCounters.Flow.UNKNOWN;
     }
 
-    // The dashboard collects CPU and thermal data together in PanelReader.
-    // Avoid rescanning all thermal zones for each of the three temperature labels.
+    // PanelReader supplies clock, load and I/O counters for the dashboard.
     Snapshot readPanelBase() {
         Snapshot s = new Snapshot();
         readMemory(s);
@@ -445,10 +449,21 @@ public class MetricReader {
             return Math.abs(value) < .005f ? "0.00" : String.format(Locale.US, "%+.2f", value);
         }
 
+        void setFrequency(CpuDiagnostics.Reading hw) {
+            long peak = hw.peak();
+            cpuFreqMHz = peak > 0 ? peak / 1000f : Float.NaN;
+        }
+
+        // Called only on the UI thread after the performance snapshot has been handed off.
+        void applyTemperatures(Snapshot scan) {
+            cpuSensors = scan == null ? null : scan.cpuSensors;
+            cpuTempC = scan == null ? Float.NaN : scan.cpuTempC;
+            gpuTempC = scan == null ? Float.NaN : scan.gpuTempC;
+            ddrC = scan == null ? Float.NaN : scan.ddrC;
+        }
+
         // Keep exactly one reading per component, even with many CPU thermal zones.
         void addHardware(CpuDiagnostics.Reading hw, String mode) {
-            long peak = hw.peak();
-            if (peak > 0) cpuFreqMHz = peak / 1000f;
             cpuSensors = new CpuTemperature(hw, mode);
             cpuTempC = cpuSensors.selected == null ? Float.NaN : cpuSensors.selected.temp;
             gpuTempC = ddrC = Float.NaN;

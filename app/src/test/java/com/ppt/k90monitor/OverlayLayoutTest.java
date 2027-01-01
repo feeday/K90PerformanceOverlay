@@ -3,7 +3,9 @@ package com.ppt.k90monitor;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.Application;
+import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.BatteryManager;
 import android.os.Looper;
@@ -366,6 +368,63 @@ public class OverlayLayoutTest {
         reader.readFps(game, new PanelRoot.Sample(both, 5100, 2000000000L), 5130);
         assertEquals(10, game.fps, .01f);
         assertFalse(game.uiFps);
+    }
+
+    @Test public void leftOnlyCapsuleReplacesBottomRowWithoutAWindowResize() {
+        ShadowSettings.setCanDrawOverlays(true);
+        CameraDock dock = new CameraDock(app, new android.os.Handler(Looper.getMainLooper()),
+                (v, event) -> false, () -> {});
+        try {
+            CutoutLayout geometry = CutoutLayout.fit(943, 2048, 2.4f,
+                    new CutoutLayout.Box(440, 28, 502, 90)).leftOnly(943);
+            ReflectionHelpers.setField(dock, "layout", geometry);
+            View capsule = ReflectionHelpers.getField(dock, "capsule");
+            assertTrue(dock.show(new CutoutLayout.Readout("1.32", "TEMP", "40.1",
+                    "-1.56", "0B", "643B", null)));
+            assertTrue(capsule.getContentDescription().toString().contains("TEMP 40.1°C NET ↓0B ↑643B"));
+            dock.hide(false);
+            assertTrue(dock.show(new CutoutLayout.Readout("1.32", "TEMP", "42.5",
+                    "-1.56", "2.0K", "114B", null)));
+            assertEquals(View.VISIBLE, capsule.getVisibility());
+            assertTrue(capsule.getContentDescription().toString().contains("TEMP 42.5°C NET ↓2.0K ↑114B"));
+        } finally {
+            dock.close();
+        }
+    }
+
+    @Test public void interruptedDragKeepsBothRowsLiveAndWakeClearsTheGesture() {
+        ShadowSettings.setCanDrawOverlays(true);
+        prefs.edit().putString(KEY_MODE, MODE_TEMP).putBoolean(KEY_DOCK, true)
+                .putBoolean(CameraDock.KEY_LEFT_ONLY, true).apply();
+        OverlayMonitorService service = Robolectric.buildService(OverlayMonitorService.class).create().get();
+        try {
+            // Simulate a dock drag which never receives ACTION_UP or ACTION_CANCEL.
+            ReflectionHelpers.setField(service, "draggingOut", true);
+            TextView text = ReflectionHelpers.getField(service, "text");
+            MetricReader.Snapshot s = new MetricReader.Snapshot();
+            NetworkDisplayReader.State rates = new NetworkDisplayReader.State();
+            for (int sample = 0; sample < 2; sample++) {
+                s.cpuTempC = sample == 0 ? 40.1f : 42.5f;
+                rates.downBytesPerSec = sample == 0 ? 0 : 2048;
+                rates.upBytesPerSec = sample == 0 ? 643 : 114;
+                ReflectionHelpers.callInstanceMethod(service, "updateMetrics", from(MetricReader.Snapshot.class, s),
+                        from(RedMagicBridgeReader.State.class, new RedMagicBridgeReader.State()),
+                        from(NetworkDisplayReader.State.class, rates));
+                assertTrue(text.getText().toString().contains(sample == 0
+                        ? "TEMP 40.1°C NET ↓0B ↑643B" : "TEMP 42.5°C NET ↓2.0K ↑114B"));
+            }
+            BroadcastReceiver screen = ReflectionHelpers.getField(service, "screenState");
+            lastTemperatures = new CpuTemperature(cpuScan(), CpuTemperature.HOT);
+            screen.onReceive(service, new Intent(Intent.ACTION_SCREEN_OFF));
+            assertNull(lastTemperatures);
+            assertTrue((Boolean) ReflectionHelpers.getField(service, "paused"));
+            screen.onReceive(service, new Intent(Intent.ACTION_SCREEN_ON));
+            assertFalse((Boolean) ReflectionHelpers.getField(service, "paused"));
+            assertFalse((Boolean) ReflectionHelpers.getField(service, "draggingOut"));
+            assertTrue(prefs.getBoolean(CameraDock.KEY_LEFT_ONLY, false));
+        } finally {
+            service.onDestroy();
+        }
     }
 
     @Test public void liveChangesReleaseKeyboardAndCollapseHiddenRows() {

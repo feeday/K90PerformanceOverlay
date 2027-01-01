@@ -75,11 +75,21 @@ public class OverlayMonitorService extends Service {
     private TextView ftpToggle;
     private TextView close;
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private final java.util.concurrent.ExecutorService sampler = java.util.concurrent.Executors.newSingleThreadExecutor();
     private volatile boolean destroyed;
-    private MetricReader reader;
-    private RedMagicBridgeReader redMagic;
-    private NetworkDisplayReader netDisplay;
+    private boolean paused, renderPending;
+    private static final class DeviceReader {
+        final MetricReader metrics;
+        final PanelReader panel = new PanelReader();
+        DeviceReader(Context context) { metrics = new MetricReader(context); }
+    }
+    private final LiveSampler<DeviceReader, PanelReader.Frame> devices =
+            new LiveSampler<>("device", () -> new DeviceReader(this), this::sampleReady);
+    private final LiveSampler<MetricReader, MetricReader.Snapshot> temperatures =
+            new LiveSampler<>("thermal", () -> new MetricReader(this), this::sampleReady);
+    private final LiveSampler<NetworkDisplayReader, NetworkDisplayReader.State> network =
+            new LiveSampler<>("network", () -> new NetworkDisplayReader(this), this::sampleReady);
+    private final LiveSampler<RedMagicBridgeReader, RedMagicBridgeReader.State> cooler =
+            new LiveSampler<>("cooler", () -> new RedMagicBridgeReader(this, false), this::sampleReady);
     private SharedPreferences prefs;
     private EnumSet<DisplayItem> visible;
     private CameraDock dock;
@@ -91,18 +101,18 @@ public class OverlayMonitorService extends Service {
     private final PanelProcesses panelProcesses = new PanelProcesses(SystemClock::elapsedRealtime, this::processLabel,
             android.system.Os.sysconf(android.system.OsConstants._SC_CLK_TCK));
     private final PanelProcessActions processActions = new PanelProcessActions(this, this::canStopProcess);
-    private final PanelReader panelReader = new PanelReader();
     private PanelView panel;
     private PanelChat chat;
     private final SharedPreferences.OnSharedPreferenceChangeListener voiceListener = (settings, key) -> {
         if (!destroyed && chat != null && (key == null || VoiceStore.REVISION.equals(key))) chat.reset();
     };
-    private final BroadcastReceiver screenOff = new BroadcastReceiver() {
+    private final BroadcastReceiver screenState = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
+            if (destroyed) return;
             if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) {
-                processActions.dismiss();
-                if (chat != null) chat.reset();
-                panelProcesses.configure(false, false);
+                pauseSamples();
+            } else if (Intent.ACTION_SCREEN_ON.equals(intent.getAction())) {
+                restartSamples(true);
             }
         }
     };
@@ -111,7 +121,7 @@ public class OverlayMonitorService extends Service {
     private NetworkDisplayReader.State panelNet;
     private String panelAccess;
     private boolean folded, panelDragging;
-    private int oldFreeX, oldFreeY, panelWidth, panelHeight, revision;
+    private int oldFreeX, oldFreeY, panelWidth, panelHeight;
     private final SharedPreferences.OnSharedPreferenceChangeListener modeListener = (settings, key) -> {
         if (destroyed) return;
         String mode = displayMode(settings);
@@ -123,12 +133,16 @@ public class OverlayMonitorService extends Service {
             }
         }
         if (KEY_MODE.equals(key) && !MODE_PANEL.equals(displayMode(settings)) && chat != null) chat.reset();
-        if (CpuTemperature.KEY.equals(key)) revision++;
-        if (KEY_ROOT.equals(key) || KEY_MODE.equals(key)) {
+        if (CpuTemperature.KEY.equals(key)) {
+            temperatures.reset();
             lastTemperatures = null;
-            revision++;
+            if (!paused) requestTemperatures(SystemClock.elapsedRealtime(), MODE_PANEL.equals(mode));
+        }
+        if (KEY_ROOT.equals(key) || KEY_MODE.equals(key)) {
+            restartSamples(false);
             configurePanelRoot();
         }
+        if (DisplayItem.key(mode).equals(key)) requestRender();
         if (KEY_DOCK.equals(key) && MODE_TEMP.equals(mode) && compact != null) {
             resetDock();
             renderCompact();
@@ -191,53 +205,106 @@ public class OverlayMonitorService extends Service {
     private double ftpDownBps;
     private double ftpUpBps;
 
+    // The clock runs independently of the four I/O sources. It also expires old
+    // values if a source stops completing requests altogether.
     private final Runnable tick = new Runnable() {
         @Override public void run() {
             if (destroyed) return;
-            final int request = revision;
+            if (!interactive()) {
+                pauseSamples();
+                handler.postDelayed(this, 2000);
+                return;
+            }
+            if (paused) resumeDisplay();
+            handler.postDelayed(this, 1000);
+            long now = SystemClock.elapsedRealtime();
             String mode = displayMode(prefs);
             boolean dashboard = MODE_PANEL.equals(mode);
-            if (dashboard) {
-                boolean awake = interactive();
-                panelRoot.configure(awake, prefs.getBoolean(KEY_ROOT, false));
-                if (!awake) {
-                    panelProcesses.configure(false, false);
-                    handler.postDelayed(tick, 1500);
-                    return;
-                }
-            }
-            sampler.execute(() -> {
-                try {
-                    long now = SystemClock.elapsedRealtime();
-                    PanelRoot.Sample extra = dashboard ? panelRoot.current(now) : null;
-                    String access = dashboard ? panelRoot.status(now) : "";
-                    PanelReader.Frame frame = dashboard ? panelReader.read(reader, extra) : null;
-                    MetricReader.Snapshot s = frame != null ? frame.metrics : reader.read(MODE_TEMP.equals(mode));
-                    RedMagicBridgeReader.State r = redMagic.read();
-                    NetworkDisplayReader.State n = netDisplay.read();
-                    handler.post(() -> {
-                        if (destroyed) return;
-                        if (revision != request) {
-                            handler.post(tick);
-                            return;
-                        }
-                        lastTemperatures = s.cpuSensors;
-                        if (frame == null) updateMetrics(s, r, n);
-                        else showPanel(frame, access, r, n);
-                        handler.postDelayed(tick, 1000);
-                    });
-                } catch (Exception e) {
-                    handler.post(() -> { if (!destroyed) handler.postDelayed(tick, 1000); });
-                }
-            });
+            if (dashboard) panelRoot.configure(true, prefs.getBoolean(KEY_ROOT, false));
+            PanelRoot.Sample extra = dashboard ? panelRoot.current(now) : null;
+            devices.request(now, reader -> dashboard ? reader.panel.read(reader.metrics, extra)
+                    : new PanelReader.Frame(reader.metrics.read(MODE_TEMP.equals(mode))));
+            requestTemperatures(now, dashboard);
+            if (visible.contains(DOWN) || visible.contains(UP))
+                network.request(now, NetworkDisplayReader::read);
+            else network.reset();
+            if (visible.contains(COOLER)) cooler.request(now, RedMagicBridgeReader::read);
+            else cooler.reset();
+            requestRender();
         }
     };
 
+    private void requestTemperatures(long now, boolean dashboard) {
+        PanelRoot.Sample extra = dashboard ? panelRoot.current(now) : null;
+        temperatures.request(now, reader -> reader.readTemperatures(extra));
+    }
+
+    // Worker callbacks only ask the main thread to collect the current tasks.
+    // Coalesce the usual near-simultaneous responses into a single redraw.
+    private void sampleReady() {
+        if (!destroyed) handler.post(this::requestRender);
+    }
+
+    private void requestRender() {
+        if (destroyed || paused || renderPending) return;
+        renderPending = true;
+        handler.postDelayed(renderSamples, 60);
+    }
+
+    private final Runnable renderSamples = () -> {
+        renderPending = false;
+        if (destroyed || paused) return;
+        long now = SystemClock.elapsedRealtime();
+        PanelReader.Frame frame = devices.latest(now);
+        if (frame == null) frame = new PanelReader.Frame(new MetricReader.Snapshot());
+        frame.metrics.applyTemperatures(temperatures.latest(now));
+        NetworkDisplayReader.State rates = network.latest(now);
+        if (rates == null) rates = new NetworkDisplayReader.State();
+        RedMagicBridgeReader.State fan = cooler.latest(now);
+        if (fan == null) fan = new RedMagicBridgeReader.State();
+        lastTemperatures = frame.metrics.cpuSensors;
+        if (MODE_PANEL.equals(displayMode(prefs))) showPanel(frame, panelRoot.status(now), fan, rates);
+        else updateMetrics(frame.metrics, fan, rates);
+    };
+
+    private void clearSamples() {
+        handler.removeCallbacks(renderSamples);
+        renderPending = false;
+        lastTemperatures = null;
+        devices.reset();
+        temperatures.reset();
+        network.reset();
+        cooler.reset();
+    }
+
+    private void pauseSamples() {
+        if (paused) return;
+        paused = true;
+        clearSamples();
+        processActions.dismiss();
+        if (chat != null) chat.reset();
+        panelProcesses.configure(false, false);
+        panelRoot.configure(false, prefs.getBoolean(KEY_ROOT, false));
+    }
+
+    private void resumeDisplay() {
+        paused = false;
+        // A ROM may have discarded the overlay surface or the last touch event.
+        // Recreate the capsule without losing a deliberately detached position.
+        panelDragging = draggingOut = dockFailed = false;
+        if (dock != null) dock.close();
+        dock = null;
+    }
+
+    private void restartSamples(boolean wake) {
+        handler.removeCallbacks(tick);
+        clearSamples();
+        if (wake) resumeDisplay();
+        handler.post(tick);
+    }
+
     @Override public void onCreate() {
         super.onCreate();
-        reader = new MetricReader(this);
-        redMagic = new RedMagicBridgeReader(this);
-        netDisplay = new NetworkDisplayReader(this);
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
         visible = DisplayItem.read(prefs, displayMode(prefs));
         createNotificationChannel();
@@ -250,9 +317,10 @@ public class OverlayMonitorService extends Service {
         showOverlay();
         prefs.registerOnSharedPreferenceChangeListener(modeListener);
         VoiceStore.prefs(this).registerOnSharedPreferenceChangeListener(voiceListener);
-        IntentFilter off = new IntentFilter(Intent.ACTION_SCREEN_OFF);
-        if (Build.VERSION.SDK_INT >= 33) registerReceiver(screenOff, off, RECEIVER_NOT_EXPORTED);
-        else registerReceiver(screenOff, off);
+        IntentFilter screens = new IntentFilter(Intent.ACTION_SCREEN_OFF);
+        screens.addAction(Intent.ACTION_SCREEN_ON);
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(screenState, screens, RECEIVER_NOT_EXPORTED);
+        else registerReceiver(screenState, screens);
         configurePanelRoot();
         handler.post(tick);
     }
@@ -265,6 +333,8 @@ public class OverlayMonitorService extends Service {
         if (intent != null && EXPAND.equals(intent.getAction())) {
             folded = false;
             fitPanel();
+        } else if (overlay != null && startId > 1) {
+            restartSamples(true);
         }
         return START_STICKY;
     }
@@ -685,7 +755,13 @@ public class OverlayMonitorService extends Service {
     }
 
     private void renderCompact() {
-        if (destroyed || compact == null || draggingOut) return;
+        if (destroyed || paused || compact == null) return;
+        if (draggingOut) {
+            // The dock is transparent during a drag. Keep its visible replacement live,
+            // even if the window manager never delivers the final UP/CANCEL.
+            showFreeCompact();
+            return;
+        }
         if (Build.VERSION.SDK_INT < 30 || !dockEnabled(prefs)) {
             resetDock();
         } else if (!dockFailed) {
@@ -809,14 +885,17 @@ public class OverlayMonitorService extends Service {
         prefs.unregisterOnSharedPreferenceChangeListener(modeListener);
         VoiceStore.prefs(this).unregisterOnSharedPreferenceChangeListener(voiceListener);
         if (chat != null) {
-            unregisterReceiver(screenOff);
+            unregisterReceiver(screenState);
             chat.reset();
         }
         panelRoot.close();
         processActions.close();
         panelProcesses.close();
         resetDock();
-        sampler.shutdownNow();
+        devices.close();
+        temperatures.close();
+        network.close();
+        cooler.close();
         handler.removeCallbacksAndMessages(null);
         if (windowManager != null && overlay != null) {
             try { windowManager.removeView(overlay); } catch (Throwable ignored) { }

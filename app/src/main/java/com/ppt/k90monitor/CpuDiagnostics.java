@@ -166,8 +166,8 @@ final class CpuDiagnostics {
         return r;
     }
 
-    // The dashboard takes this scan after any slow CPU-load fallback. The stress
-    // test still reads the full thermal snapshot as part of its own safety loop.
+    // Overlays scan independently of CPU load. The stress test still reads the full
+    // thermal snapshot as part of its own safety loop.
     static void readZones(Reading r, boolean panel, RootData root) {
         if (root != null && SystemClock.elapsedRealtime() - root.at > 3500) root = null;
         Set<String> zones = new TreeSet<>(Comparator.comparingInt(

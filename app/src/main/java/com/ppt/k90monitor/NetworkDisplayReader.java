@@ -20,22 +20,21 @@ public final class NetworkDisplayReader {
     }
 
     public State read() {
-        State s = new State();
-        long now = SystemClock.elapsedRealtime();
         long rx = TrafficStats.getTotalRxBytes();
         long tx = TrafficStats.getTotalTxBytes();
+        return rates(SystemClock.elapsedRealtime(), rx, tx);
+    }
 
-        if (rx != TrafficStats.UNSUPPORTED && tx != TrafficStats.UNSUPPORTED &&
-                lastRx >= 0L && lastTx >= 0L && lastAtMs > 0L && now > lastAtMs) {
-            long dt = now - lastAtMs;
-            long drx = Math.max(0L, rx - lastRx);
-            long dtx = Math.max(0L, tx - lastTx);
-            s.downBytesPerSec = drx * 1000.0 / dt;
-            s.upBytesPerSec = dtx * 1000.0 / dt;
+    State rates(long now, long rx, long tx) {
+        State s = new State();
+        long dt = now - lastAtMs;
+        if (lastAtMs >= 0 && dt > 0 && dt < LiveSampler.TIMEOUT_MS) {
+            if (lastRx >= 0 && rx >= lastRx) s.downBytesPerSec = (rx - lastRx) * 1000.0 / dt;
+            if (lastTx >= 0 && tx >= lastTx) s.upBytesPerSec = (tx - lastTx) * 1000.0 / dt;
         }
-
-        if (rx != TrafficStats.UNSUPPORTED) lastRx = rx;
-        if (tx != TrafficStats.UNSUPPORTED) lastTx = tx;
+        // Unsupported or reset counters start a new baseline independently.
+        lastRx = rx;
+        lastTx = tx;
         lastAtMs = now;
         return s;
     }

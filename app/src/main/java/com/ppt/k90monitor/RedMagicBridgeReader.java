@@ -31,8 +31,12 @@ public final class RedMagicBridgeReader {
     private final Context context;
 
     public RedMagicBridgeReader(Context context) {
+        this(context, true);
+    }
+
+    RedMagicBridgeReader(Context context, boolean prepareScript) {
         this.context = context.getApplicationContext();
-        ensureBridgeScript();
+        if (prepareScript) ensureBridgeScript();
     }
 
     public State read() {

@@ -15,7 +15,7 @@ import java.util.TreeMap;
 import static com.ppt.k90monitor.PanelCounters.Tick;
 import static com.ppt.k90monitor.PanelRoot.KGSL;
 
-/** Executed only by the service's single sampler. Each result is handed off once to the UI. */
+/** One reader per device worker. Each frame belongs to the UI after publication. */
 final class PanelReader {
     private final CpuDiagnostics diagnostics = new CpuDiagnostics();
     private final PanelCounters.Cpu proc = new PanelCounters.Cpu(), idle = new PanelCounters.Cpu();
@@ -41,16 +41,22 @@ final class PanelReader {
         Frame(MetricReader.Snapshot metrics) { this.metrics = metrics; }
     }
 
+    static CpuDiagnostics.RootData rootData(PanelRoot.Sample extra) {
+        if (extra == null) return null;
+        CpuDiagnostics.RootData root = new CpuDiagnostics.RootData();
+        root.at = extra.at;
+        root.values.putAll(extra.nodes);
+        root.state = "ROOT";
+        return root;
+    }
+
     Frame read(MetricReader reader, PanelRoot.Sample extra) {
         MetricReader.Snapshot s = reader.readPanelBase();
         Frame frame = new Frame(s);
         long now = SystemClock.elapsedRealtime();
         CpuDiagnostics.RootData root = null;
         if (extra != null && extra.fresh(now)) {
-            root = new CpuDiagnostics.RootData();
-            root.at = extra.at;
-            root.values.putAll(extra.nodes);
-            root.state = "ROOT";
+            root = rootData(extra);
             frame.instructions.putAll(extra.inst);
             supplement(s, root.values);
         } else {
@@ -69,7 +75,7 @@ final class PanelReader {
             }
         }
         sampleDisk(frame, extra, now);
-        reader.addHardware(s, hw, root);
+        s.setFrequency(hw);
         return frame;
     }
 
